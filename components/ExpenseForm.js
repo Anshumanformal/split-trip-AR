@@ -1,0 +1,142 @@
+"use client";
+
+import { useState } from "react";
+import { money, todayISO, toCents } from "@/lib/format";
+
+export default function ExpenseForm({ people, onAdd }) {
+  const [description, setDescription] = useState("");
+  const [amount, setAmount] = useState("");
+  const [paidBy, setPaidBy] = useState("");
+  const [date, setDate] = useState(todayISO);
+  const [mode, setMode] = useState("equal");
+  const [excluded, setExcluded] = useState(() => new Set());
+  const [shares, setShares] = useState({});
+  const [error, setError] = useState("");
+  const [busy, setBusy] = useState(false);
+
+  if (!people.length) {
+    return <p className="empty">Add people to the trip first, then you can add expenses.</p>;
+  }
+
+  const payer = people.some((p) => p.id === paidBy) ? paidBy : people[0].id;
+  const selected = people.filter((p) => !excluded.has(p.id)).map((p) => p.id);
+  const totalCents = toCents(amount);
+  const assigned = selected.reduce((s, id) => s + toCents(shares[id]), 0);
+  const left = totalCents - assigned;
+
+  function toggle(id) {
+    const next = new Set(excluded);
+    next.has(id) ? next.delete(id) : next.add(id);
+    setExcluded(next);
+  }
+
+  function toggleAll() {
+    setExcluded(selected.length === people.length ? new Set(people.map((p) => p.id)) : new Set());
+  }
+
+  async function submit(ev) {
+    ev.preventDefault();
+    setError("");
+    const desc = description.trim();
+    if (!desc) return setError("Enter a description.");
+    if (!(totalCents > 0)) return setError("Enter a valid amount.");
+    if (!selected.length) return setError("Select at least one person to split with.");
+
+    let splitAmong = selected;
+    let shareMap = null;
+    if (mode === "exact") {
+      if (left !== 0) {
+        return setError(`Individual amounts (${money(assigned / 100)}) must add up to the total (${money(totalCents / 100)}).`);
+      }
+      shareMap = {};
+      selected.forEach((id) => {
+        const c = toCents(shares[id]);
+        if (c > 0) shareMap[id] = c / 100;
+      });
+      splitAmong = Object.keys(shareMap);
+    }
+
+    setBusy(true);
+    try {
+      await onAdd({ description: desc, amount: totalCents / 100, paidBy: payer, date, splitAmong, shares: shareMap });
+      setDescription("");
+      setAmount("");
+      setShares({});
+    } catch (e) {
+      setError(e.message);
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  return (
+    <form onSubmit={submit} className="stack">
+      <div className="grid-2">
+        <label className="field span-2">
+          <span>What was it for?</span>
+          <input placeholder="e.g. Dinner at the beach" maxLength={80} value={description} onChange={(e) => setDescription(e.target.value)} />
+        </label>
+        <label className="field">
+          <span>Amount (₹)</span>
+          <input type="number" inputMode="decimal" min="0.01" step="0.01" placeholder="0.00" value={amount} onChange={(e) => setAmount(e.target.value)} />
+        </label>
+        <label className="field">
+          <span>Date</span>
+          <input type="date" required value={date} onChange={(e) => setDate(e.target.value)} />
+        </label>
+        <label className="field span-2">
+          <span>Paid by</span>
+          <select value={payer} onChange={(e) => setPaidBy(e.target.value)}>
+            {people.map((p) => <option key={p.id} value={p.id}>{p.name}</option>)}
+          </select>
+        </label>
+      </div>
+
+      <div className="field">
+        <span>Split</span>
+        <div className="segmented small">
+          <button type="button" className={mode === "equal" ? "active" : ""} onClick={() => setMode("equal")}>Equally</button>
+          <button type="button" className={mode === "exact" ? "active" : ""} onClick={() => setMode("exact")}>Exact amounts</button>
+        </div>
+      </div>
+
+      <div className="split-list">
+        {people.map((p) => {
+          const on = !excluded.has(p.id);
+          const equalShare = mode === "equal" && on && totalCents > 0
+            ? money(Math.floor(totalCents / selected.length) / 100) : null;
+          return (
+            <div key={p.id} className={`split-row ${on ? "" : "off"}`}>
+              <label className="check">
+                <input type="checkbox" checked={on} onChange={() => toggle(p.id)} />
+                <span>{p.name}</span>
+              </label>
+              {mode === "exact" ? (
+                <input
+                  type="number" inputMode="decimal" min="0" step="0.01" placeholder="0.00" disabled={!on}
+                  value={on ? shares[p.id] ?? "" : ""}
+                  onChange={(e) => setShares({ ...shares, [p.id]: e.target.value })}
+                />
+              ) : (
+                <span className="muted">{equalShare ? `≈ ${equalShare}` : ""}</span>
+              )}
+            </div>
+          );
+        })}
+      </div>
+      <div className="row between">
+        <button type="button" className="btn-link" onClick={toggleAll}>
+          {selected.length === people.length ? "Deselect all" : "Select all"}
+        </button>
+        {mode === "exact" && totalCents > 0 && (
+          <span className={left === 0 ? "text-pos" : "text-neg"}>
+            {left === 0 ? "✓ Adds up" : left > 0 ? `${money(left / 100)} left` : `${money(-left / 100)} over`}
+          </span>
+        )}
+      </div>
+
+      {error && <p className="alert alert-error">{error}</p>}
+      <button className="btn btn-primary" disabled={busy}>{busy ? "Adding…" : "Add expense"}</button>
+    </form>
+  );
+}
