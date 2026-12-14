@@ -23,7 +23,8 @@ export default function Dashboard() {
     if (!session) return;
     supabase
       .from("trips")
-      .select("id,name,link_enabled,created_at,people(count),expenses(count)")
+      .select("id,name,is_locked,created_at,people(count),expenses(count),share_links(count)")
+      .is("share_links.revoked_at", null)
       .order("created_at", { ascending: false })
       .then((res) => setTrips(check(res)))
       .catch((e) => setError(e.message));
@@ -80,7 +81,10 @@ export default function Dashboard() {
               </div>
               <div className="row between">
                 <span className="muted small">{new Date(t.created_at).toLocaleDateString("en-IN")}</span>
-                <span className={`badge ${t.link_enabled ? "badge-pos" : ""}`}>{t.link_enabled ? "Link on" : "Link off"}</span>
+                <span className="row">
+                  {t.is_locked && <span className="badge badge-neg">🔒 Locked</span>}
+                  <span className="badge">{t.share_links[0]?.count ?? 0} link{t.share_links[0]?.count === 1 ? "" : "s"}</span>
+                </span>
               </div>
             </Link>
           ))}

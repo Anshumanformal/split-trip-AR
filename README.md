@@ -4,11 +4,12 @@ A simple Next.js app for splitting trip expenses.
 
 - **Sign up / sign in** (email + password). After sign-up you're logged in immediately.
 - Forgot password is **disabled for now** (the code is kept, commented out, in `components/AuthForms.js`).
-- The signed-in **owner creates trips** and gets a **public share link**.
-- **Anyone with the link** can add people and expenses — no sign-in needed.
+- The signed-in **owner creates trips** and **share links** — each link is **Readonly** (view only, the default) or **Editable** (can also add people and add/edit expenses). No sign-in needed to use a link.
+- The owner can change a link's permission or **revoke** it any time; revoked links stop working for good.
 - Expenses can be split **equally** (among selected people) or by **exact amounts**.
 - See per person: **paid, share, and net (gets back / owes)** — for all time, **today**, or any date — plus suggested **settle-up** payments.
-- Owner can **edit expenses** (✏️ — amount, description, date, payer, split), rename/delete trips, delete expenses/people, turn the link **off**, or **reset** it (old link stops working).
+- Owner can **edit expenses** (✏️ — amount, description, date, payer, split), rename/delete trips and delete expenses/people.
+- **Lock trip** (owner): once everything is settled, lock the trip to make it read-only for everyone — including the owner and Editable links. Viewing, balances and export keep working. **Unlock** restores each link's own permission.
 
 Built with Next.js (static export), plain CSS, and Supabase (Postgres + Auth).
 
@@ -61,9 +62,10 @@ People are referenced by file-local keys (`p1`, `p2`…); no database IDs, user 
 
 ## Notes
 
-- **After updating the app, re-run `supabase/schema.sql`** in the SQL Editor (safe to re-run) — it adds the `import_trip` function.
+- **After updating the app, re-run `supabase/schema.sql`** in the SQL Editor (safe to re-run). It adds trip locking, share links and trip import. Links created before share links existed become **Editable** links (what they were), so they keep working; links that were turned off become revoked.
+- Locks, link permissions and ownership are enforced in the database, not just hidden in the UI.
 
-- The publishable key is meant to be public; data is protected by Row Level Security. Link users can only use the trip they have the token for, via validated database functions (they can add, not delete).
-- Anyone with the link can add entries — share it only with your group. Disable or reset it any time.
+- The publishable key is meant to be public; data is protected by Row Level Security. Link users can only use the trip they have the token for, via validated database functions (Editable links can add and edit, never delete).
+- Anyone with an Editable link can add and edit entries — share it only with your group. Revoke it any time.
 - Data added via a link appears for the owner after pressing **Refresh**.
 - Later, to re-enable forgot password: uncomment the blocks in `components/AuthForms.js`, restore the `isLocked()` check in `signIn`, and add `{{ .Token }}` to the **Reset password** email template (the OTP-lockout functions are already in `schema.sql`).

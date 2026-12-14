@@ -2,7 +2,7 @@
 
 import { money, prettyDate } from "@/lib/format";
 
-export default function ExpenseList({ people, expenses, canManage, onEdit, onRemove }) {
+export default function ExpenseList({ people, expenses, canEdit, canDelete, showSource, onEdit, onRemove }) {
   const name = (id) => people.find((p) => p.id === id)?.name ?? "(removed)";
   const sorted = [...expenses].sort((a, b) => b.date.localeCompare(a.date) || b.createdAt - a.createdAt);
 
@@ -15,7 +15,7 @@ export default function ExpenseList({ people, expenses, canManage, onEdit, onRem
           <div className="expense-main">
             <div className="expense-title">
               {e.description}
-              {canManage && e.addedVia === "link" && <span className="badge badge-info">via link</span>}
+              {showSource && e.addedVia === "link" && <span className="badge badge-info">via link</span>}
             </div>
             <div className="muted small">
               {prettyDate(e.date)} · paid by <strong>{name(e.paidBy)}</strong>
@@ -28,12 +28,12 @@ export default function ExpenseList({ people, expenses, canManage, onEdit, onRem
           </div>
           <div className="expense-side">
             <span className="expense-amt">{money(e.amount)}</span>
-            {canManage && (
+            {canEdit && (
               <button className="icon-btn" title="Edit expense" aria-label={`Edit ${e.description}`} onClick={() => onEdit(e)}>
                 ✏️
               </button>
             )}
-            {canManage && (
+            {canDelete && (
               <button
                 className="icon-btn" title="Delete expense"
                 onClick={() => confirm(`Delete "${e.description}"?`) && onRemove(e.id)}

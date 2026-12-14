@@ -2,7 +2,7 @@
 
 import { useState } from "react";
 
-export default function People({ people, expenses, canManage, onAdd, onRemove }) {
+export default function People({ people, expenses, canAdd = true, canManage, onAdd, onRemove }) {
   const [name, setName] = useState("");
   const [error, setError] = useState("");
   const [busy, setBusy] = useState(false);
@@ -49,12 +49,14 @@ export default function People({ people, expenses, canManage, onAdd, onRemove })
           ))}
         </ul>
       ) : (
-        <p className="empty">No one here yet. Add everyone who shares expenses on this trip.</p>
+        <p className="empty">No one here yet.{canAdd && " Add everyone who shares expenses on this trip."}</p>
       )}
-      <form onSubmit={submit} className="row">
-        <input className="grow" placeholder="Add a person (e.g. your name)" maxLength={40} value={name} onChange={(e) => setName(e.target.value)} />
-        <button className="btn btn-secondary" disabled={busy || !name.trim()}>Add</button>
-      </form>
+      {canAdd && (
+        <form onSubmit={submit} className="row">
+          <input className="grow" placeholder="Add a person (e.g. your name)" maxLength={40} value={name} onChange={(e) => setName(e.target.value)} />
+          <button className="btn btn-secondary" disabled={busy || !name.trim()}>Add</button>
+        </form>
+      )}
       {error && <p className="alert alert-error">{error}</p>}
     </div>
   );
