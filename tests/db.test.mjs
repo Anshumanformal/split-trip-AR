@@ -579,3 +579,103 @@ test("links: restoring a revoked link counts towards the 20 active links limit",
   ok(await alice.from("share_links").update({ revoked_at: null }).eq("id", links[0].id));
   ok(await alice.from("trips").delete().eq("id", tripId));
 });
+
+// ---------- Families ----------
+// Expenses stay per person (per head); balances and settling up are grouped by family.
+
+async function familyFixture() {
+  const tripId = ok(await alice.from("trips").insert({ name: "Ooty Trip" }).select("id").single()).id;
+  const ppl = ok(await alice.from("people").insert([
+    { name: "A", family: "Sharma" }, { name: "B", family: " sharma " },
+    { name: "C", family: "Iyer" }, { name: "D", family: "IYER" }, { name: "E", family: "Iyer" },
+  ].map((p) => ({ trip_id: tripId, ...p }))).select("id,name,family"));
+  const [a, b, c, d, e] = ppl.map((p) => p.id);
+  const token = ok(await alice.from("share_links").insert({ trip_id: tripId, permission: "editable" }).select("token").single()).token;
+  return { tripId, a, b, c, d, e, people: ppl, token };
+}
+
+test("families: labels are trimmed and collapsed, empty means none, max 40 characters", { skip }, async () => {
+  const tripId = ok(await alice.from("trips").insert({ name: "Family labels" }).select("id").single()).id;
+  const p = ok(await alice.from("people").insert({ trip_id: tripId, name: "Kiran", family: "  The   Rao\tFamily " }).select("id,family").single());
+  assert.equal(p.family, "The Rao Family");
+  assert.equal(ok(await alice.from("people").insert({ trip_id: tripId, name: "Solo", family: "   " }).select("family").single()).family, null);
+  assert.equal(ok(await alice.from("people").insert({ trip_id: tripId, name: "None" }).select("family").single()).family, null);
+  assert.match(await errOf(alice.from("people").insert({ trip_id: tripId, name: "Long", family: "x".repeat(41) })), /at most 40 characters/);
+  assert.equal(ok(await alice.from("people").insert({ trip_id: tripId, name: "Max", family: ` ${"y".repeat(40)} ` }).select("family").single()).family, "y".repeat(40));
+  // The owner can change or clear a family; others can't.
+  assert.equal(ok(await alice.from("people").update({ family: "Rao" }).eq("id", p.id).select("family").single()).family, "Rao");
+  assert.match(await errOf(alice.from("people").update({ family: "z".repeat(41) }).eq("id", p.id)), /at most 40 characters/);
+  assert.equal(ok(await bob.from("people").update({ family: "Hijack" }).eq("id", p.id).select("id")).length, 0);
+  assert.match(await errOf(anon.from("people").update({ family: "Hijack" }).eq("id", p.id)), /permission denied/);
+  assert.equal(ok(await alice.from("people").update({ family: "" }).eq("id", p.id).select("family").single()).family, null);
+  ok(await alice.from("trips").delete().eq("id", tripId));
+});
+
+test("families: share links see families and can add a person with a family", { skip }, async () => {
+  const f = await familyFixture();
+  const view = ok(await anon.rpc("trip_by_token", { p_token: f.token }));
+  assert.deepEqual(view.people.map((p) => [p.name, p.family]), [["A", "Sharma"], ["B", "sharma"], ["C", "Iyer"], ["D", "IYER"], ["E", "Iyer"]]);
+  const added = ok(await anon.rpc("trip_add_person", { p_token: f.token, p_name: "F", p_family: "  Iyer  " }));
+  assert.equal(added.family, "Iyer");
+  const solo = ok(await anon.rpc("trip_add_person", { p_token: f.token, p_name: "G" })); // old call shape still works
+  assert.equal(solo.family, null);
+  assert.match(await errOf(anon.rpc("trip_add_person", { p_token: f.token, p_name: "H", p_family: "q".repeat(41) })), /at most 40 characters/);
+  // Link users have no way to change an existing person's family.
+  assert.match(await errOf(anon.from("people").update({ family: "Other" }).eq("id", f.a)), /permission denied/);
+  const after = ok(await anon.rpc("trip_by_token", { p_token: f.token }));
+  assert.equal(after.people.length, 7);
+  assert.equal(after.people.find((p) => p.id === f.a).family, "Sharma");
+});
+
+test("families: a family can't be changed while the trip is locked", { skip }, async () => {
+  const f = await familyFixture();
+  ok(await alice.from("trips").update({ is_locked: true }).eq("id", f.tripId));
+  assert.match(await errOf(alice.from("people").update({ family: "Other" }).eq("id", f.a)), LOCKED);
+  assert.match(await errOf(anon.rpc("trip_add_person", { p_token: f.token, p_name: "Late", p_family: "Iyer" })), LOCKED);
+  assert.equal(ok(await alice.from("people").select("family").eq("id", f.a).single()).family, "Sharma");
+  ok(await alice.from("trips").update({ is_locked: false }).eq("id", f.tripId));
+  assert.equal(ok(await alice.from("people").update({ family: "Other" }).eq("id", f.a).select("family").single()).family, "Other");
+});
+
+test("families: import keeps families and rejects invalid ones", { skip }, async () => {
+  const file = {
+    format: "splittripar-trip", schemaVersion: 1, trip: { name: "Imported families" },
+    people: [{ key: "p1", name: "A", family: " Sharma  Family " }, { key: "p2", name: "B", family: null }, { key: "p3", name: "C" }],
+    expenses: [{ description: "Lunch", amount: 30, date: "2026-12-12", paidBy: "p1", split: { type: "equal", among: ["p1", "p2", "p3"] } }],
+  };
+  const id = ok(await bob.rpc("import_trip", { p_data: file }));
+  const ppl = ok(await bob.from("people").select("name,family").eq("trip_id", id).order("created_at"));
+  assert.deepEqual(ppl.map((p) => [p.name, p.family]), [["A", "Sharma Family"], ["B", null], ["C", null]]);
+  assert.match(await errOf(bob.rpc("import_trip", { p_data: { ...file, people: [{ key: "p1", name: "A", family: 5 }] } })), /Person #1: invalid family/);
+  assert.match(await errOf(bob.rpc("import_trip", { p_data: { ...file, people: [{ key: "p1", name: "A", family: "f".repeat(41) }] } })), /Person #1: family name must be at most 40/);
+});
+
+test("families: settling between families locks the trip even though individuals aren't even", { skip }, async () => {
+  const f = await familyFixture();
+  ok(await alice.from("expenses").insert({
+    trip_id: f.tripId, description: "Resort", amount: 1000, paid_by: f.a, expense_date: "2026-12-12", split_among: [f.a, f.b, f.c, f.d, f.e],
+  }));
+  const fams = Object.fromEntries(ok(await alice.rpc("trip_family_balances", { p_trip: f.tripId })).map((r) => [r.family_key, Number(r.bal)]));
+  assert.deepEqual(fams, { "f:sharma": 60000, "f:iyer": -60000 });
+  // Same family: rejected. Overpaying a family's debt: rejected.
+  assert.match(await errOf(alice.rpc("trip_mark_paid", { p_trip: f.tripId, p_from: f.b, p_to: f.a, p_amount: 200 })), /same family/);
+  assert.match(await errOf(alice.rpc("trip_mark_paid", { p_trip: f.tripId, p_from: f.c, p_to: f.a, p_amount: 600.01 })), /Balances have changed/);
+  assert.match(await errOf(alice.rpc("trip_mark_paid", { p_trip: f.tripId, p_from: f.a, p_to: f.c, p_amount: 1 })), /Balances have changed/);
+  // C alone owes only 200, but pays the whole Iyer family's 600 to A (who is owed 800 personally).
+  const res = ok(await alice.rpc("trip_mark_paid", { p_trip: f.tripId, p_from: f.c, p_to: f.a, p_amount: 600 }));
+  assert.equal(res.trip.is_locked, true);
+  const bal = Object.fromEntries(ok(await alice.rpc("trip_balances", { p_trip: f.tripId })).map((r) => [r.person_id, Number(r.bal)]));
+  assert.deepEqual([f.a, f.b, f.c, f.d, f.e].map((id) => bal[id]), [20000, -20000, 40000, -20000, -20000]);
+});
+
+test("families: a partial family payment doesn't lock; people without a family settle as before", { skip }, async () => {
+  const f = await familyFixture();
+  const solo = ok(await alice.from("people").insert({ trip_id: f.tripId, name: "Solo" }).select("id").single()).id;
+  ok(await alice.from("expenses").insert({
+    trip_id: f.tripId, description: "Bus", amount: 600, paid_by: f.a, expense_date: "2026-12-12", split_among: [f.a, f.b, f.c, f.d, f.e, solo],
+  }));
+  // Sharma +400, Iyer -300, Solo -100
+  assert.equal(ok(await alice.rpc("trip_mark_paid", { p_trip: f.tripId, p_from: f.d, p_to: f.b, p_amount: 300 })).trip.is_locked, false);
+  assert.match(await errOf(alice.rpc("trip_mark_paid", { p_trip: f.tripId, p_from: solo, p_to: f.a, p_amount: 100.01 })), /Balances have changed/);
+  assert.equal(ok(await alice.rpc("trip_mark_paid", { p_trip: f.tripId, p_from: solo, p_to: f.a, p_amount: 100 })).trip.is_locked, true);
+});

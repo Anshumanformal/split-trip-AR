@@ -3,6 +3,7 @@
 import { money } from "@/lib/format";
 import Icon from "./ui/Icon";
 import { useConfirm } from "./ui/Confirm";
+import { familyIndex } from "./families";
 
 function DateTile({ iso }) {
   const d = new Date(iso + "T00:00:00");
@@ -18,6 +19,10 @@ function DateTile({ iso }) {
 export default function ExpenseList({ people, expenses, canEdit, canDelete, canUnmark, tripLocked, showSource, onEdit, onRemove }) {
   const confirm = useConfirm();
   const name = (id) => people.find((p) => p.id === id)?.name ?? "(removed)";
+  // Paybacks are between families (a single person is their own family, shown by name).
+  const fam = familyIndex(people);
+  const party = (id) => (fam.groupOf(id) ? fam.labelOf(id) : "(removed)");
+  const familyOf = (id) => (fam.groupOf(id)?.isFamily ? fam.groupOf(id).name : "");
   const sorted = [...expenses].sort((a, b) => b.date.localeCompare(a.date) || b.createdAt - a.createdAt);
 
   if (!sorted.length) return null;
@@ -25,7 +30,7 @@ export default function ExpenseList({ people, expenses, canEdit, canDelete, canU
   async function remove(e) {
     const ok = e.kind === "settlement" ? await confirm({
       title: "Unmark this payment?", tone: "warning", icon: "refresh", confirmLabel: "Unmark payment",
-      message: `The ${money(e.amount)} payment from ${name(e.paidBy)} to ${name(e.splitAmong[0])} will be removed and balances recalculated.` +
+      message: `The ${money(e.amount)} payment from ${party(e.paidBy)} to ${party(e.splitAmong[0])} will be removed and balances recalculated.` +
         (tripLocked ? "\n\nThe trip is no longer fully settled, so it will be unlocked." : ""),
     }) : await confirm({
       title: "Delete expense?", tone: "danger", icon: "trash", confirmLabel: "Delete expense",
@@ -41,7 +46,7 @@ export default function ExpenseList({ people, expenses, canEdit, canDelete, canU
           <DateTile iso={e.date} />
           <div className="expense-main">
             <div className="expense-title">
-              <span className="truncate">{name(e.paidBy)} paid {name(e.splitAmong[0])}</span>
+              <span className="truncate">{fam.hasFamilies ? `${party(e.paidBy)} → ${party(e.splitAmong[0])}` : `${name(e.paidBy)} paid ${name(e.splitAmong[0])}`}</span>
               <span className="badge badge-pos"><Icon name="checkCircle" size={11} /> Settlement</span>
             </div>
             <div className="expense-sub">Payback marked as paid by the admin. Not counted as spending.</div>
@@ -49,7 +54,7 @@ export default function ExpenseList({ people, expenses, canEdit, canDelete, canU
           <div className="expense-side">
             <span className="expense-amt">{money(e.amount)}</span>
             {canUnmark && (
-              <button className="btn btn-ghost btn-sm" title="Unmark payment" aria-label={`Unmark payment from ${name(e.paidBy)} to ${name(e.splitAmong[0])}`} onClick={() => remove(e)}>
+              <button className="btn btn-ghost btn-sm" title="Unmark payment" aria-label={`Unmark payment from ${party(e.paidBy)} to ${party(e.splitAmong[0])}`} onClick={() => remove(e)}>
                 <Icon name="refresh" size={14} /> Unmark
               </button>
             )}
@@ -65,6 +70,7 @@ export default function ExpenseList({ people, expenses, canEdit, canDelete, canU
             </div>
             <div className="expense-sub">
               Paid by <strong className="strong">{name(e.paidBy)}</strong>
+              {familyOf(e.paidBy) && <span className="family-tag">{familyOf(e.paidBy)}</span>}
               {" · "}
               {e.shares
                 ? Object.entries(e.shares).map(([id, amt]) => `${name(id)} ${money(amt)}`).join(", ")

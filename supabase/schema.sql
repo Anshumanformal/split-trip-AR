@@ -40,6 +40,33 @@ create table if not exists public.people (
   created_at timestamptz not null default now()
 );
 create unique index if not exists people_trip_name_uniq on public.people (trip_id, lower(trim(name)));
+-- Optional family label. Expenses stay per person (per head); balances and settling up are
+-- grouped by family. Anyone without a family is their own family of 1. Families match
+-- case-insensitively (see family_key / lib/calc.js familyKey).
+alter table public.people add column if not exists family text
+  check (family is null or char_length(family) between 1 and 40);
+
+-- Trims and collapses whitespace in the family label (empty means no family), like lib/calc.js normFamily.
+create or replace function public.people_normalize()
+returns trigger language plpgsql set search_path = public as $$
+begin
+  new.family := nullif(btrim(regexp_replace(new.family, '\s+', ' ', 'g')), '');
+  if char_length(new.family) > 40 then
+    raise exception 'Family name must be at most 40 characters';
+  end if;
+  return new;
+end;
+$$;
+
+drop trigger if exists people_normalize on public.people;
+create trigger people_normalize before insert or update on public.people
+  for each row execute function public.people_normalize();
+
+-- The family a person belongs to: 'f:<lower-case family>' or, without a family, 'p:<person id>'.
+create or replace function public.family_key(p_id uuid, p_family text)
+returns text language sql immutable set search_path = public as $$
+  select coalesce('f:' || lower(nullif(btrim(regexp_replace(p_family, '\s+', ' ', 'g')), '')), 'p:' || p_id::text);
+$$;
 
 create table if not exists public.expenses (
   id uuid primary key default gen_random_uuid(),
@@ -358,7 +385,7 @@ begin
                                       'locked_at', case when t.is_locked then t.locked_at end)
              from trips t where t.id = v_id),
     'permission', (select permission from share_links where token = p_token),
-    'people', coalesce((select json_agg(json_build_object('id', p.id, 'name', p.name) order by p.created_at)
+    'people', coalesce((select json_agg(json_build_object('id', p.id, 'name', p.name, 'family', p.family) order by p.created_at)
                         from people p where p.trip_id = v_id), '[]'::json),
     'expenses', coalesce((select json_agg(json_build_object(
                             'id', e.id, 'description', e.description, 'amount', e.amount,
@@ -369,7 +396,9 @@ begin
 end;
 $$;
 
-create or replace function public.trip_add_person(p_token text, p_name text)
+-- p_family: optional family for the new person. Link users can't change anyone's family later.
+drop function if exists public.trip_add_person(text, text);
+create or replace function public.trip_add_person(p_token text, p_name text, p_family text default null)
 returns json language plpgsql security definer set search_path = public, pg_temp as $$
 declare
   v_id uuid := link_trip(p_token, true);
@@ -379,8 +408,8 @@ begin
   if (select count(*) from people where trip_id = v_id) >= 50 then
     raise exception 'This trip already has the maximum of 50 people';
   end if;
-  insert into people (trip_id, name) values (v_id, trim(p_name)) returning * into r;
-  return json_build_object('id', r.id, 'name', r.name);
+  insert into people (trip_id, name, family) values (v_id, trim(p_name), p_family) returning * into r;
+  return json_build_object('id', r.id, 'name', r.name, 'family', r.family);
 exception when unique_violation then
   raise exception '"%" is already in this trip', trim(p_name);
 end;
@@ -426,10 +455,10 @@ end;
 $$;
 
 revoke all on function public.link_trip(text, boolean) from public, anon, authenticated;
-revoke all on function public.trip_by_token(text), public.trip_add_person(text, text),
+revoke all on function public.trip_by_token(text), public.trip_add_person(text, text, text),
   public.trip_add_expense(text, text, numeric, uuid, date, uuid[], jsonb),
   public.trip_update_expense(text, uuid, text, numeric, uuid, date, uuid[], jsonb) from public;
-grant execute on function public.trip_by_token(text), public.trip_add_person(text, text),
+grant execute on function public.trip_by_token(text), public.trip_add_person(text, text, text),
   public.trip_add_expense(text, text, numeric, uuid, date, uuid[], jsonb),
   public.trip_update_expense(text, uuid, text, numeric, uuid, date, uuid[], jsonb) to anon, authenticated;
 
@@ -457,8 +486,19 @@ returns table (person_id uuid, bal bigint) language sql stable security invoker 
   group by p.id;
 $$;
 
+-- Net balance per family in paise: the sum of its members' trip_balances. Settling up
+-- happens between families; a trip is settled when every family's net is 0.
+create or replace function public.trip_family_balances(p_trip uuid)
+returns table (family_key text, bal bigint) language sql stable security invoker set search_path = public as $$
+  select family_key(p.id, p.family), sum(b.bal)::bigint
+  from trip_balances(p_trip) b join people p on p.id = b.person_id
+  group by 1;
+$$;
+
 -- Records that p_from paid p_to back, dated p_date (the caller's local date; the server's
--- UTC date if omitted). Locks the trip automatically once nobody owes anything.
+-- UTC date if omitted). Payments settle family balances: p_from's family must owe and p_to's
+-- family must be owed at least p_amount (people without a family are a family of 1).
+-- Locks the trip automatically once no family owes anything.
 -- Runs as the caller, so RLS limits it to the trip's owner.
 drop function if exists public.trip_mark_paid(uuid, uuid, uuid, numeric);
 create or replace function public.trip_mark_paid(p_trip uuid, p_from uuid, p_to uuid, p_amount numeric, p_date date default null)
@@ -467,6 +507,8 @@ declare
   v_locked boolean;
   v_from bigint;
   v_to bigint;
+  v_from_fam text;
+  v_to_fam text;
   v_date date := coalesce(p_date, current_date);
   r expenses;
   t trips;
@@ -486,11 +528,16 @@ begin
   if v_date not between current_date - 1 and current_date + 1 then
     raise exception 'Invalid payment date';
   end if;
-  select bal into v_from from trip_balances(p_trip) where person_id = p_from;
-  select bal into v_to from trip_balances(p_trip) where person_id = p_to;
-  if v_from is null or v_to is null or p_from = p_to then
+  select family_key(id, family) into v_from_fam from people where id = p_from and trip_id = p_trip;
+  select family_key(id, family) into v_to_fam from people where id = p_to and trip_id = p_trip;
+  if v_from_fam is null or v_to_fam is null or p_from = p_to then
     raise exception 'Both people must be part of this trip';
   end if;
+  if v_from_fam = v_to_fam then
+    raise exception 'Both people are in the same family. Payments are settled between families.';
+  end if;
+  select bal into v_from from trip_family_balances(p_trip) where family_key = v_from_fam;
+  select bal into v_to from trip_family_balances(p_trip) where family_key = v_to_fam;
   if round(p_amount * 100) > least(-v_from, v_to) then
     raise exception 'Balances have changed. Refresh and try again.';
   end if;
@@ -499,7 +546,7 @@ begin
   values (p_trip, 'Settlement payment', p_amount, p_from, v_date, array[p_to], 'settlement')
   returning * into r;
 
-  if not exists (select 1 from trip_balances(p_trip) where bal <> 0) then
+  if not exists (select 1 from trip_family_balances(p_trip) where bal <> 0) then
     update trips set is_locked = true where id = p_trip;
   end if;
   select * into t from trips where id = p_trip;
@@ -539,13 +586,14 @@ begin
 end;
 $$;
 
-revoke all on function public.trip_balances(uuid), public.trip_mark_paid(uuid, uuid, uuid, numeric, date),
+revoke all on function public.trip_balances(uuid), public.trip_family_balances(uuid), public.trip_mark_paid(uuid, uuid, uuid, numeric, date),
   public.trip_unmark_paid(uuid) from public, anon;
-grant execute on function public.trip_balances(uuid), public.trip_mark_paid(uuid, uuid, uuid, numeric, date),
+grant execute on function public.trip_balances(uuid), public.trip_family_balances(uuid), public.trip_mark_paid(uuid, uuid, uuid, numeric, date),
   public.trip_unmark_paid(uuid) to authenticated;
 
 -- ======================= Trip import (signed-in users) =======================
--- Imports a trip file (format "splittripar-trip", schemaVersion 1) as a brand-new
+-- Imports a trip file (format "splittripar-trip", schemaVersion 1; people may have an
+-- optional "family" string of up to 40 characters) as a brand-new
 -- trip owned by the caller. Runs as the caller (RLS applies) and as a single
 -- statement, so any error rolls back the whole import. Ownership always comes
 -- from auth.uid(), never from the file.
@@ -608,8 +656,15 @@ begin
     if v_map ? (v_person->>'key') then
       raise exception 'Person #%: duplicate key "%"', i, v_person->>'key';
     end if;
+    if v_person ? 'family' and jsonb_typeof(v_person->'family') not in ('string', 'null') then
+      raise exception 'Person #%: invalid family', i;
+    end if;
+    if char_length(btrim(regexp_replace(v_person->>'family', '\s+', ' ', 'g'))) > 40 then
+      raise exception 'Person #%: family name must be at most 40 characters', i;
+    end if;
     begin
-      insert into people (trip_id, name) values (v_trip, trim(v_person->>'name')) returning id into v_pid;
+      insert into people (trip_id, name, family) values (v_trip, trim(v_person->>'name'), v_person->>'family')
+      returning id into v_pid;
     exception when unique_violation then
       raise exception 'Person #%: duplicate name "%"', i, trim(v_person->>'name');
     end;

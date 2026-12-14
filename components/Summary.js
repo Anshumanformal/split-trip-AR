@@ -1,16 +1,21 @@
 import { useState } from "react";
-import { computeTotals, computeSettlements, isPayment, spendingOnly } from "@/lib/calc";
+import { computeFamilyTotals, computeTotals, computeSettlements, isPayment, spendingOnly } from "@/lib/calc";
 import { money } from "@/lib/format";
 import Icon from "./ui/Icon";
 import { Avatar, EmptyState } from "./ui/Primitives";
+import { familyIndex, headcount } from "./families";
 
 // Presentation only: balances and suggested transfers come straight from lib/calc.
+// Expenses are split per person (per head); balances and settle-up are per family
+// (anyone without a family is their own family of 1, shown under their own name).
 // Paid/Share show real spending; Net and Settle up also count recorded paybacks.
-// onMarkPaid (admin, open trip only) records a suggested payment as paid.
+// onMarkPaid (admin, open trip only) records a suggested payment as paid, between the
+// first members of the paying and receiving families (the server checks it per family).
 // onUnmarkPaid (admin) removes a recorded payment, e.g. one marked by mistake.
 export default function Summary({ people, expenses, header, onMarkPaid, onUnmarkPaid }) {
-  const spent = computeTotals(people, spendingOnly(expenses));
-  const totals = computeTotals(people, expenses);
+  const fam = familyIndex(people);
+  const spent = computeFamilyTotals(people, computeTotals(people, spendingOnly(expenses)));
+  const totals = computeFamilyTotals(people, computeTotals(people, expenses));
   const settlements = computeSettlements(totals);
   const payments = expenses.filter(isPayment).sort((a, b) => b.createdAt - a.createdAt);
   const paidBack = payments.reduce((s, e) => s + e.amount, 0);
@@ -24,8 +29,9 @@ export default function Summary({ people, expenses, header, onMarkPaid, onUnmark
       setBusy(null);
     }
   }
-  const markPaid = (s, key) => run(key, () => onMarkPaid(s));
-  const name = (id) => people.find((p) => p.id === id)?.name ?? "(removed)";
+  const markPaid = (s, key) => run(key, () => onMarkPaid({ from: fam.rep(s.from), to: fam.rep(s.to), amt: s.amt }));
+  const name = fam.labelOfKey; // settlement party (family key)
+  const payer = fam.labelOf; // recorded payment party (person id) -> their family's name
   const outstanding = settlements.reduce((s, x) => s + x.amt, 0);
 
   if (!people.length) {
@@ -38,23 +44,29 @@ export default function Summary({ people, expenses, header, onMarkPaid, onUnmark
         <div className="list-head">
           <div>
             <h2 id="balances-title">Balances</h2>
-            <p className="muted small">What each person paid versus their share{paidBack ? `; net includes ${money(paidBack)} already paid back` : ""}.</p>
+            <p className="muted small">What each {fam.hasFamilies ? "family" : "person"} paid versus their share{fam.hasFamilies ? " (expenses are split per head)" : ""}{paidBack ? `; net includes ${money(paidBack)} already paid back` : ""}.</p>
           </div>
           {header}
         </div>
         <div className="balance-list" role="table" aria-label="Balances">
           <div className="balance-row head" role="row">
-            <span role="columnheader">Person</span>
+            <span role="columnheader">{fam.hasFamilies ? "Family" : "Person"}</span>
             <span role="columnheader" className="balance-cell">Paid</span>
             <span role="columnheader" className="balance-cell">Share</span>
             <span role="columnheader" className="balance-cell">Net</span>
           </div>
-          {people.map((p) => {
-            const t = spent[p.id];
-            const bal = totals[p.id].paid - totals[p.id].share;
+          {fam.groups.map((g) => {
+            const t = spent[g.key];
+            const bal = totals[g.key].paid - totals[g.key].share;
             return (
-              <div className="balance-row" role="row" key={p.id}>
-                <span className="balance-person" role="cell"><Avatar name={p.name} /> <span className="truncate">{p.name}</span></span>
+              <div className="balance-row" role="row" key={g.key}>
+                <span className="balance-person" role="cell">
+                  <Avatar name={g.name} />
+                  <span className="balance-name">
+                    <span className="truncate">{name(g.key)}</span>
+                    {fam.hasFamilies && <span className="xs muted">{headcount(g.size)}</span>}
+                  </span>
+                </span>
                 <span className="balance-cell" role="cell"><span className="cap">Paid</span>{money(t.paid / 100)}</span>
                 <span className="balance-cell" role="cell"><span className="cap">Share</span>{money(t.share / 100)}</span>
                 <span className="balance-cell net" role="cell">
@@ -83,9 +95,9 @@ export default function Summary({ people, expenses, header, onMarkPaid, onUnmark
               return (
                 <li key={key} className="settle-item">
                   <div className="settle-people">
-                    <Avatar name={name(s.from)} size="sm" /><strong className="strong">{name(s.from)}</strong>
+                    <Avatar name={fam.byKey.get(s.from)?.name} size="sm" /><strong className="strong">{name(s.from)}</strong>
                     <span className="muted small">pays</span>
-                    <Avatar name={name(s.to)} size="sm" /><strong className="strong">{name(s.to)}</strong>
+                    <Avatar name={fam.byKey.get(s.to)?.name} size="sm" /><strong className="strong">{name(s.to)}</strong>
                   </div>
                   <span className="settle-side">
                     <span className="settle-amt">{money(s.amt / 100)}</span>
@@ -111,12 +123,12 @@ export default function Summary({ people, expenses, header, onMarkPaid, onUnmark
             <ul>
               {payments.map((e) => (
                 <li key={e.id} className="paid-item">
-                  <span className="truncate"><strong className="strong">{name(e.paidBy)}</strong> <span className="muted">paid</span> <strong className="strong">{name(e.splitAmong[0])}</strong></span>
+                  <span className="truncate"><strong className="strong">{payer(e.paidBy)}</strong> <span className="muted">paid</span> <strong className="strong">{payer(e.splitAmong[0])}</strong></span>
                   <span className="settle-side">
                     <span className="settle-amt">{money(e.amount)}</span>
                     <button
                       type="button" className="btn btn-ghost btn-sm" disabled={busy !== null} onClick={() => run(e.id, () => onUnmarkPaid(e))}
-                      aria-label={`Unmark ${name(e.paidBy)}'s payment of ${money(e.amount)} to ${name(e.splitAmong[0])}`}
+                      aria-label={`Unmark ${payer(e.paidBy)}'s payment of ${money(e.amount)} to ${payer(e.splitAmong[0])}`}
                     >
                       {busy === e.id ? <span className="spinner" /> : <Icon name="refresh" size={14} />} Unmark
                     </button>

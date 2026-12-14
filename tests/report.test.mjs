@@ -147,3 +147,69 @@ test("PDF renders very long and non-Latin names without crashing", async () => {
   const doc = await createReportPdf(buildTripReport(long), { owner: "Ångström 😀" });
   assert.equal(new TextDecoder().decode(doc.output("arraybuffer").slice(0, 5)), "%PDF-");
 });
+
+// Sharma family (2) + Iyer family (3): Rs 1000 paid by a Sharma, split among all 5.
+const families = {
+  id: "t4", name: "Kerala", isLocked: false,
+  people: [
+    { id: "s1", name: "Asha", family: "Sharma" }, { id: "s2", name: "Ravi", family: "Sharma" },
+    { id: "i1", name: "Kiran", family: "Iyer" }, { id: "i2", name: "Meena", family: " iyer " }, { id: "i3", name: "Tara", family: "Iyer" },
+  ],
+  expenses: [ex(1, 1000, "s1", ["s1", "s2", "i1", "i2", "i3"], "2026-04-01", "Houseboat")],
+};
+
+test("trip report balances and settles by family, counting every person as one head", () => {
+  const r = buildTripReport(families);
+  const t = r.trips[0];
+  assert.deepEqual(t.balances.map(({ name, size, isFamily, paid, share, net }) => ({ name, size, isFamily, paid, share, net })), [
+    { name: "Sharma", size: 2, isFamily: true, paid: 100000, share: 40000, net: 60000 },
+    { name: "Iyer", size: 3, isFamily: true, paid: 0, share: 60000, net: -60000 },
+  ]);
+  assert.deepEqual(t.balances[1].members, ["Kiran", "Meena", "Tara"]);
+  assert.deepEqual(t.settlements, [{ from: "Iyer", to: "Sharma", amt: 60000 }]);
+  assert.equal(t.totalC, 100000);
+  assert.equal(t.perHeadC, 20000);
+  assert.equal(t.peopleCount, 5);
+  assert.equal(t.familyCount, 2);
+  assert.equal(t.expenses[0].paidBy, "Asha (Sharma)");
+  assert.match(r.insights[0], /shared by 5 people in 2 families/);
+  assert.ok(r.insights.some((i) => /^Sharma \(family of 2\) paid the most/.test(i)));
+});
+
+test("people without a family are a family of 1 shown by their own name; paybacks show family to family", () => {
+  const trip = {
+    ...families,
+    people: [...families.people, { id: "x", name: "Solo", family: null }],
+    expenses: [
+      ex(1, 1200, "s1", ["s1", "s2", "i1", "i2", "i3", "x"], "2026-04-01", "Boat"),
+      { ...ex(2, 100, "i2", ["s2"], "2026-04-02", "Settlement payment"), kind: "settlement" },
+    ],
+  };
+  const t = buildTripReport(trip).trips[0];
+  const solo = t.balances.find((b) => b.name === "Solo");
+  assert.deepEqual([solo.size, solo.isFamily, solo.net], [1, false, -20000]);
+  assert.equal(t.balances.find((b) => b.name === "Iyer").net, -50000);
+  assert.deepEqual(t.paybacks, [{ from: "Iyer", to: "Sharma", amt: 10000, date: "2026-04-02" }]);
+  assert.deepEqual(t.settlements, [{ from: "Iyer", to: "Sharma", amt: 50000 }, { from: "Solo", to: "Sharma", amt: 20000 }]);
+});
+
+test("combined report aggregates families across trips by name", () => {
+  const again = { ...families, id: "t5", name: "Ooty", people: families.people.map((p) => ({ ...p, id: p.id + "b", family: p.family.toUpperCase() })), expenses: [ex(2, 500, "i1b", ["s1b", "i1b"], "2026-05-01", "Tea")] };
+  const r = buildCombinedReport([families, again]);
+  assert.equal(r.families, r.people);
+  assert.equal(r.families.length, 2);
+  const iyer = r.families.find((f) => f.name.toLowerCase() === "iyer");
+  assert.deepEqual([iyer.trips, iyer.size, iyer.isFamily, iyer.paid, iyer.share, iyer.net], [2, 3, true, 50000, 85000, -35000]);
+  assert.equal(r.families.reduce((s, f) => s + f.net, 0), 0);
+  assert.equal(r.summary.people, 5);
+  assert.equal(r.summary.families, 2);
+  assert.ok(r.insights.some((i) => /shared by 5 people in 2 families/.test(i)));
+});
+
+test("PDFs render with families, including long family names", async () => {
+  const long = { ...families, people: families.people.map((p, i) => ({ ...p, family: i < 2 ? "F".repeat(40) : "Iyer Venkataraman Extended Chennai Group" })) };
+  for (const r of [buildTripReport(families), buildTripReport(long), buildCombinedReport([families, long, goa])]) {
+    const doc = await createReportPdf(r);
+    assert.equal(new TextDecoder().decode(doc.output("arraybuffer").slice(0, 5)), "%PDF-");
+  }
+});

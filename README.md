@@ -6,6 +6,7 @@ A simple Next.js app for splitting trip expenses.
 - Forgot password is **disabled for now** (the code is kept, commented out, in `components/AuthForms.js`).
 - The signed-in **owner creates trips** and **share links** — each link is **Readonly** (view only, the default) or **Editable** (can also add people and add/edit expenses). No sign-in needed to use a link.
 - The owner can change a link's permission or **revoke** it any time; revoked links stop working for good.
+- **Families:** people can be grouped into families (e.g. Sharma ×2, Iyer ×3). Expenses are still split per head (everyone counts as 1), but balances and settle-up are shown **by family**; someone without a family is a family of 1, shown by their own name.
 - Expenses can be split **equally** (among selected people) or by **exact amounts**.
 - See per person: **paid, share, and net (gets back / owes)** — for all time, **today**, or any date — plus suggested **settle-up** payments.
 - Owner can **edit expenses** (amount, description, date, payer, split), rename/delete trips and delete expenses/people.
@@ -27,8 +28,8 @@ Built with Next.js (static export), plain CSS, and Supabase (Postgres + Auth).
   - **Trip:** tabs for Dashboard (that trip's analytics), Expenses, Participants, Sharing and Settings.
   - **Profile & Settings:** account details, an optional **username** (shown instead of your email) and **mobile number**, theme and sign out. Both are saved in your Supabase account's metadata, so no database change is needed, and they are never exposed through trip links.
 - **Reports (PDF):**
-  - **Report (PDF)** on a trip downloads that trip's report: totals, insights, spending over time, balances, settle-up and every expense. Anyone who can view the trip can download it, including Readonly links and locked trips.
-  - **Combined report** on My Trips is the only cross-trip analytics, made on demand. Pick the trips to include, then download a PDF with totals, insights, a trip comparison, spending over time, people across trips (matched by name), the largest expenses and per-trip balances with settle-up.
+  - **Report (PDF)** on a trip downloads that trip's report: totals (with a per-head average), insights, spending over time, balances, settle-up and every expense. When the trip has families, balances (with a *People* headcount column and member names), a contribution chart, settle-up and paybacks are shown family to family. Anyone who can view the trip can download it, including Readonly links and locked trips.
+  - **Combined report** on My Trips is the only cross-trip analytics, made on demand. Pick the trips to include, then download a PDF with totals, insights, a trip comparison, spending over time, families/people across trips (matched by family name, or by person name for people without a family; case and spaces ignored), the largest expenses and per-trip balances with settle-up.
   - PDFs are built in the browser with `jspdf` (`lib/report.js` builds the data and `lib/reportPdf.js` draws it). Amounts are shown as "Rs" because the built-in PDF font has no ₹ sign.
 - **Theme:** Light, Dark or System, remembered per device. Animations respect reduced-motion settings.
 - Not shown because the data model doesn't have them: trip destinations or dates (the expense date range is shown instead), categories, archived trips and notifications.
@@ -74,9 +75,11 @@ SUPABASE_TEST_URL=http://127.0.0.1:54321 SUPABASE_TEST_KEY=<publishable key> npx
 
 ## Trip file format (schemaVersion 1)
 
-`{ format: "splittripar-trip", schemaVersion: 1, exportedAt, app, trip: { name }, people: [{ key, name }], expenses: [{ description, amount, date, paidBy, split: { type: "equal", among: [keys] } | { type: "exact", shares: { key: amount } }, addedVia, kind?, createdAt }] }`
+`{ format: "splittripar-trip", schemaVersion: 1, exportedAt, app, trip: { name }, people: [{ key, name, family? }], expenses: [{ description, amount, date, paidBy, split: { type: "equal", among: [keys] } | { type: "exact", shares: { key: amount } }, addedVia, kind?, createdAt }] }`
 
 `kind: "settlement"` (optional) marks a recorded payback from `paidBy` to the single person in `among`.
+
+`family` (optional, up to 40 characters) is the person's family name; it's left out for people without one. Files without it (older exports) still import.
 
 People are referenced by file-local keys (`p1`, `p2`…); no database IDs, user IDs or share tokens are exported.
 

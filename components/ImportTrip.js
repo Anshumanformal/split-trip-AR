@@ -57,6 +57,8 @@ export default function ImportTrip({ existingNames = [], onImported, className =
   }
 
   const p = parsed?.preview;
+  const hasFamilies = Boolean(p?.families?.some((f) => f.isFamily));
+  const groupCount = p?.families?.length || 0;
   const duplicate = p && existingNames.some((n) => n.trim().toLowerCase() === p.name.toLowerCase());
 
   return (
@@ -79,9 +81,20 @@ export default function ImportTrip({ existingNames = [], onImported, className =
                   <StatCard label="Dates" value={p.from ? (p.from === p.to ? prettyDate(p.from) : `${prettyDate(p.from)} – ${prettyDate(p.to)}`) : "No expenses"} />
                   <StatCard label="Expenses" value={p.expenseCount} />
                   <StatCard label="Total spent" value={money(p.total)} />
-                  <StatCard label="People" value={p.people.length} />
+                  <StatCard
+                    label="People" value={p.people.length}
+                    sub={hasFamilies ? `${p.people.length} ${p.people.length === 1 ? "person" : "people"} in ${groupCount} ${groupCount === 1 ? "family" : "families"}` : undefined}
+                  />
                 </div>
-                {p.people.length > 0 && <p className="muted small">{p.people.join(", ")}</p>}
+                {p.people.length > 0 && (hasFamilies ? (
+                  <ul className="muted small" style={{ margin: 0, paddingLeft: "1.1em" }}>
+                    {p.families.map((f, i) => (
+                      <li key={i}>
+                        {f.isFamily ? <><strong>{f.name}</strong> ({f.people.length}): {f.people.join(", ")}</> : f.name}
+                      </li>
+                    ))}
+                  </ul>
+                ) : <p className="muted small">{p.people.join(", ")}</p>)}
                 {duplicate && (
                   <Alert kind="info">
                     You already have a trip named “{p.name}”. Importing creates a separate copy; your existing trip won&apos;t be changed.

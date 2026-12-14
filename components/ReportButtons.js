@@ -104,7 +104,7 @@ export function CombinedReportButton({ trips, className = "btn btn-secondary" })
             <div><span className="eyebrow">Total</span><strong className="tabular">{money(total)}</strong></div>
           </div>
           <p className="xs muted" style={{ marginTop: "var(--space-3)" }}>
-            Includes totals, trip comparison, spending over time, people across trips (matched by name), largest expenses, and balances with settle-up for every trip.
+            Includes totals, trip comparison, spending over time, families and people across trips (matched by name), largest expenses, and balances with settle-up for every trip.
           </p>
           <div className="modal-foot">
             <button type="button" className="btn btn-secondary" onClick={() => setOpen(false)} disabled={busy}>Cancel</button>

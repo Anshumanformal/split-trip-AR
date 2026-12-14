@@ -16,7 +16,11 @@ import { useToast } from "./ui/Toast";
 import { Alert, EmptyState, Skeleton, StatCard, TripStatus, PermissionBadge } from "./ui/Primitives";
 import { money, todayISO, prettyDate } from "@/lib/format";
 import { buildTripExport, tripFileName } from "@/lib/tripFile";
-import { computeTotals, computeSettlements, isPayment, spendingOnly } from "@/lib/calc";
+import { computeFamilyTotals, computeTotals, computeSettlements, isPayment, normFamily, spendingOnly } from "@/lib/calc";
+import { familyIndex, familyLabel, headcount } from "./families";
+
+// Settle-up is per family: suggested payments between family keys (see lib/calc).
+const familySettlements = (people, expenses) => computeSettlements(computeFamilyTotals(people, computeTotals(people, expenses)));
 
 // Load errors meaning this page can no longer be used to make changes (share link revoked, trip deleted).
 const ACCESS_LOST = /invalid or has been revoked|has been revoked|link is invalid|trip not found/i;
@@ -203,7 +207,8 @@ export default function TripView({ api, onDeleted, initialNotice = null, onLoade
   const spendFiltered = spendingOnly(filtered);
   const allTotal = spend.reduce((s, e) => s + e.amount, 0);
   const total = spendFiltered.reduce((s, e) => s + e.amount, 0);
-  const settlements = computeSettlements(computeTotals(people, expenses));
+  const fam = familyIndex(people);
+  const settlements = familySettlements(people, expenses);
   const outstanding = settlements.reduce((s, x) => s + x.amt, 0) / 100;
   const range = dateRange(spend);
   const autoLocked = locked && !settlements.length && expenses.some(isPayment);
@@ -227,7 +232,8 @@ export default function TripView({ api, onDeleted, initialNotice = null, onLoade
   const undoable = (text, undo) => toast(text, "ok", { action: { label: "Undo", onClick: () => toastErrors(() => write(undo)) } });
   const setExpenses = (fn) => setData((d) => ({ ...d, expenses: fn(d.expenses) }));
   const setPeople = (fn) => setData((d) => ({ ...d, people: fn(d.people) }));
-  const personName = (id) => latest.current?.people.find((p) => p.id === id)?.name ?? "someone";
+  // Payments are between families; a recorded payment's people stand for their families.
+  const partyName = (id) => (latest.current?.people.some((p) => p.id === id) ? familyIndex(latest.current.people).labelOf(id) : "someone");
 
   const closeForms = () => { setAdding(false); setEditing(null); formDirty.current = false; };
 
@@ -240,7 +246,7 @@ export default function TripView({ api, onDeleted, initialNotice = null, onLoade
   const wouldSettle = (from, to, amt) => {
     const d = latest.current;
     const pay = { paidBy: from, splitAmong: [to], amount: amt / 100, shares: null, kind: "settlement" };
-    return !computeSettlements(computeTotals(d.people, [...d.expenses, pay])).length;
+    return !familySettlements(d.people, [...d.expenses, pay]).length;
   };
 
   // Admin only. The server records the payment and, once everyone is settled, locks the trip (one transaction).
@@ -258,15 +264,15 @@ export default function TripView({ api, onDeleted, initialNotice = null, onLoade
     const text = res.trip.is_locked
       ? "All balances are settled. The trip is now locked."
       : relock
-        ? `Marked ${personName(s.from)} → ${personName(s.to)} (${money(s.amt / 100)}) as paid. The trip is locked again.`
-        : `Marked ${personName(s.from)} → ${personName(s.to)} (${money(s.amt / 100)}) as paid.`;
+        ? `Marked ${partyName(s.from)} → ${partyName(s.to)} (${money(s.amt / 100)}) as paid. The trip is locked again.`
+        : `Marked ${partyName(s.from)} → ${partyName(s.to)} (${money(s.amt / 100)}) as paid.`;
     undoable(text, () => unmarkPaid(res.expense));
   }
   // Admin only. Removes a recorded payment; a locked trip is reopened since it's no longer settled.
   async function unmarkPaid(e) {
     const res = await api.unmarkPaid(e.id);
     setData((d) => ({ ...d, trip: res.trip, expenses: d.expenses.filter((x) => x.id !== e.id) }));
-    const text = `Payment from ${personName(e.paidBy)} to ${personName(e.splitAmong[0])} unmarked${res.reopened ? ". The trip is open again." : "."}`;
+    const text = `Payment from ${partyName(e.paidBy)} to ${partyName(e.splitAmong[0])} unmarked${res.reopened ? ". The trip is open again." : "."}`;
     const s = { from: e.paidBy, to: e.splitAmong[0], amt: Math.round(e.amount * 100) };
     undoable(text, async () => {
       if ((res.reopened || wouldSettle(s.from, s.to, s.amt)) && !(await okToCloseForm())) return toast("Undo cancelled.");
@@ -275,8 +281,8 @@ export default function TripView({ api, onDeleted, initialNotice = null, onLoade
   }
 
   const actions = {
-    addPerson: (name) => write(async () => {
-      const p = await api.addPerson(name);
+    addPerson: (name, family) => write(async () => {
+      const p = await api.addPerson(name, normFamily(family) || null);
       setPeople((ps) => [...ps, p]);
       if (!isOwner) return toast(`${p.name} added.`);
       undoable(`${p.name} added.`, async () => {
@@ -300,6 +306,24 @@ export default function TripView({ api, onDeleted, initialNotice = null, onLoade
         const back = await api.restorePerson(p);
         setPeople((ps) => [...ps, back]);
         toast(`${p.name} restored.`);
+      });
+    }),
+    // Owner only (open trip). Moves a person into a family, or out of it (family = null).
+    setFamily: (id, family) => write(async () => {
+      const p = people.find((x) => x.id === id);
+      const prev = normFamily(p.family) || null;
+      const next = normFamily(family) || null;
+      if ((prev ?? "") === (next ?? "")) return;
+      const apply = async (value) => {
+        const res = await api.setFamily(id, value);
+        const saved = res && typeof res === "object" && "family" in res ? res.family : value;
+        setPeople((ps) => ps.map((x) => (x.id === id ? { ...x, family: saved } : x)));
+      };
+      await apply(next);
+      const where = (value) => (value ? familyLabel({ name: value, isFamily: true }) : "no family");
+      undoable(next ? `${p.name} moved to ${where(next)}.` : `${p.name} removed from ${where(prev)}.`, async () => {
+        await apply(prev);
+        toast(`${p.name} is back in ${where(prev)}.`);
       });
     }),
     addExpense: (e) => write(async () => {
@@ -446,9 +470,10 @@ export default function TripView({ api, onDeleted, initialNotice = null, onLoade
 
   const q = query.trim().toLowerCase();
   const name = (id) => people.find((p) => p.id === id)?.name ?? "";
-  const visible = q ? filtered.filter((e) => e.description.toLowerCase().includes(q) || name(e.paidBy).toLowerCase().includes(q)) : filtered;
+  const famName = (id) => (fam.groupOf(id)?.isFamily ? fam.labelOf(id) : "");
+  const visible = q ? filtered.filter((e) => e.description.toLowerCase().includes(q) || name(e.paidBy).toLowerCase().includes(q) || famName(e.paidBy).toLowerCase().includes(q)) : filtered;
 
-  const totals = computeTotals(people, spend);
+  const familyPaid = computeFamilyTotals(people, computeTotals(people, spend));
   const series = spendingSeries(spend, 10);
 
   const onTabKey = (ev) => {
@@ -471,7 +496,7 @@ export default function TripView({ api, onDeleted, initialNotice = null, onLoade
           </h1>
           <div className="trip-meta">
             <span><Icon name="calendar" size={14} /> {range || "No expenses yet"}</span>
-            <span><Icon name="users" size={14} /> {people.length} {people.length === 1 ? "person" : "people"}</span>
+            <span><Icon name="users" size={14} /> {headcount(people.length)}{fam.hasFamilies ? ` · ${fam.groups.length} ${fam.groups.length === 1 ? "family" : "families"}` : ""}</span>
             <span><Icon name="receipt" size={14} /> {spend.length} expense{spend.length === 1 ? "" : "s"}</span>
             <span><Icon name="wallet" size={14} /> {money(allTotal)} total</span>
           </div>
@@ -567,7 +592,8 @@ export default function TripView({ api, onDeleted, initialNotice = null, onLoade
                 <StatCard label={filterDate ? `Spent on ${prettyDate(filterDate)}` : "Total spent"} value={money(total)} icon="wallet" tone="primary"
                   sub={filterDate ? `${money(allTotal)} all time` : range || "No expenses yet"} />
                 <StatCard label="Expenses" value={spendFiltered.length} icon="receipt" sub={filterDate ? `${spend.length} all time` : "Recorded on this trip"} />
-                <StatCard label="Per person (avg)" value={people.length ? money(allTotal / people.length) : "—"} icon="users" sub={`${people.length} participants`} />
+                <StatCard label="Per head" value={people.length ? money(allTotal / people.length) : "—"} icon="users"
+                  sub={fam.hasFamilies ? `${headcount(people.length)} in ${fam.groups.length} ${fam.groups.length === 1 ? "family" : "families"}` : `${people.length} participants`} />
                 <StatCard label="Outstanding" value={money(outstanding)} icon="scale" tone={outstanding ? "warning" : "success"}
                   sub={settlements.length ? `${settlements.length} payment${settlements.length === 1 ? "" : "s"} to settle` : "Everyone is settled"} />
               </div>
@@ -585,10 +611,13 @@ export default function TripView({ api, onDeleted, initialNotice = null, onLoade
                     <BarChart data={series} label="Spending over time" />
                   </section>
                   <section className="card">
-                    <div className="card-header"><div><h2>Who paid</h2><p>Amount paid by each person.</p></div></div>
+                    <div className="card-header"><div><h2>Who paid</h2><p>Amount paid by each {fam.hasFamilies ? "family" : "person"}.</p></div></div>
                     <HBarList
-                      items={people.map((p) => ({ key: p.id, label: p.name, value: totals[p.id].paid / 100, note: allTotal ? `${Math.round((totals[p.id].paid / 100 / allTotal) * 100)}%` : "" }))
-                        .sort((a, b) => b.value - a.value)}
+                      items={fam.groups.map((g) => {
+                        const paid = familyPaid[g.key].paid / 100;
+                        const pct = allTotal ? `${Math.round((paid / allTotal) * 100)}%` : "";
+                        return { key: g.key, label: familyLabel(g), value: paid, note: g.isFamily ? [headcount(g.size), pct].filter(Boolean).join(" · ") : pct };
+                      }).sort((a, b) => b.value - a.value)}
                     />
                   </section>
                 </div>
@@ -601,7 +630,7 @@ export default function TripView({ api, onDeleted, initialNotice = null, onLoade
               <div className="list-head">
                 <div className="input-group" style={{ flex: "1 1 220px", maxWidth: 360 }}>
                   <Icon name="search" size={16} />
-                  <input type="search" placeholder="Search expenses or payer…" aria-label="Search expenses" value={query} onChange={(e) => setQuery(e.target.value)} />
+                  <input type="search" placeholder={fam.hasFamilies ? "Search expenses, payer or family…" : "Search expenses or payer…"} aria-label="Search expenses" value={query} onChange={(e) => setQuery(e.target.value)} />
                 </div>
                 <DateFilter value={filterDate} onChange={setFilterDate} />
               </div>
@@ -637,7 +666,7 @@ export default function TripView({ api, onDeleted, initialNotice = null, onLoade
           {activeTab === "people" && (
             <People
               people={people} expenses={expenses} canAdd={canEdit} canManage={canDelete}
-              onAdd={actions.addPerson} onRemove={actions.removePerson}
+              onAdd={actions.addPerson} onRemove={actions.removePerson} onSetFamily={actions.setFamily}
             />
           )}
 

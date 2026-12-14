@@ -4,6 +4,7 @@ import { useEffect, useRef, useState } from "react";
 import { hasAtMost2Decimals, money, todayISO, toCents } from "@/lib/format";
 import Icon from "./ui/Icon";
 import { Avatar, EmptyState, Field } from "./ui/Primitives";
+import { familyIndex } from "./families";
 
 // `initial` (an existing expense) switches the form to edit mode: fields are pre-filled.
 // Splitting rules are unchanged: equal split among selected people, or exact amounts that add up.
@@ -41,11 +42,23 @@ export default function ExpenseForm({ people, onSubmit, initial = null, onCancel
   const assigned = selected.reduce((s, id) => s + toCents(shares[id]), 0);
   const left = totalCents - assigned;
 
+  const fam = familyIndex(people);
+  const families = fam.groups.filter((g) => g.isFamily);
   const clear = (k) => errors[k] && setErrors((e) => ({ ...e, [k]: undefined }));
 
   function toggle(id) {
     const next = new Set(picked);
     next.has(id) ? next.delete(id) : next.add(id);
+    setPicked(next);
+    clear("split");
+  }
+
+  // Selects or deselects every member of a family at once (the split itself stays per person).
+  function toggleFamily(g) {
+    const allOn = g.memberIds.every(isOn);
+    const next = new Set(picked);
+    // In add mode `picked` holds who is left out; in edit mode who is in.
+    g.memberIds.forEach((id) => ((allOn === editing) ? next.delete(id) : next.add(id)));
     setPicked(next);
     clear("split");
   }
@@ -127,7 +140,13 @@ export default function ExpenseForm({ people, onSubmit, initial = null, onCancel
           </Field>
           <Field label="Paid by" className="span-2">
             <select value={payer} onChange={(e) => setPaidBy(e.target.value)}>
-              {people.map((p) => <option key={p.id} value={p.id}>{p.name}</option>)}
+              {fam.hasFamilies
+                ? fam.groups.map((g) => g.isFamily ? (
+                  <optgroup key={g.key} label={fam.labelOfKey(g.key)}>
+                    {g.memberIds.map((id) => <option key={id} value={id}>{people.find((p) => p.id === id).name}</option>)}
+                  </optgroup>
+                ) : <option key={g.key} value={g.memberIds[0]}>{g.name}</option>)
+                : people.map((p) => <option key={p.id} value={p.id}>{p.name}</option>)}
             </select>
           </Field>
         </div>
@@ -147,6 +166,22 @@ export default function ExpenseForm({ people, onSubmit, initial = null, onCancel
           </div>
         </div>
 
+        {families.length > 0 && (
+          <div className="family-toggles" role="group" aria-label="Select by family">
+            {families.map((g) => {
+              const on = g.memberIds.filter(isOn).length;
+              const state = on === g.size ? "all" : on ? "some" : "none";
+              return (
+                <button
+                  key={g.key} type="button" className={`family-chip ${state}`} aria-pressed={state === "all" ? true : state === "some" ? "mixed" : false}
+                  title={`${state === "all" ? "Deselect" : "Select"} everyone in ${fam.labelOfKey(g.key)}`} onClick={() => toggleFamily(g)}
+                >
+                  <Icon name={state === "all" ? "check" : "users"} size={12} /> {g.name} ({g.size})
+                </button>
+              );
+            })}
+          </div>
+        )}
         <div className="split-list">
           {people.map((p) => {
             const on = isOn(p.id);
@@ -158,6 +193,7 @@ export default function ExpenseForm({ people, onSubmit, initial = null, onCancel
                   <input type="checkbox" checked={on} onChange={() => toggle(p.id)} />
                   <Avatar name={p.name} size="sm" />
                   <span>{p.name}</span>
+                  {fam.groupOf(p.id)?.isFamily && <small className="family-tag">{fam.groupOf(p.id).name}</small>}
                 </label>
                 {mode === "exact" ? (
                   <input

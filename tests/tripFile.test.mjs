@@ -54,6 +54,11 @@ test("parses a valid export and builds the preview", () => {
   assert.equal(data.expenses.length, 2);
   assert.deepEqual(preview, {
     name: "Goa Trip", people: ["Anshuman", "Bob", "Chitra"], expenseCount: 2, total: 400,
+    families: [
+      { name: "Anshuman", people: ["Anshuman"], isFamily: false },
+      { name: "Bob", people: ["Bob"], isFamily: false },
+      { name: "Chitra", people: ["Chitra"], isFamily: false },
+    ],
     from: "2026-12-09", to: "2026-12-10", exportedAt: data.exportedAt,
   });
 });
@@ -160,4 +165,40 @@ test("payments round-trip with their kind and aren't counted in the preview tota
   assert.throws(() => parseTripFile(JSON.stringify(file)), /one person to one other/);
   file.expenses.at(-1).kind = "refund";
   assert.throws(() => parseTripFile(JSON.stringify(file)), /invalid "kind"/);
+});
+
+test("families round-trip, are omitted when unset and old files without them still import", () => {
+  const t = sampleTrip();
+  t.people[0].family = "Sharma";
+  t.people[1].family = "  sharma ";
+  t.people[2].family = null;
+  const file = buildTripExport(t);
+  assert.deepEqual(file.people, [
+    { key: "p1", name: "Anshuman", family: "Sharma" },
+    { key: "p2", name: "Bob", family: "sharma" },
+    { key: "p3", name: "Chitra" },
+  ]);
+  const { data, preview } = roundTrip(file);
+  // The family travels with the data that is sent to the import function.
+  assert.deepEqual(data.people.map((p) => p.family), ["Sharma", "sharma", undefined]);
+  assert.deepEqual(preview.families, [
+    { name: "Sharma", people: ["Anshuman", "Bob"], isFamily: true },
+    { name: "Chitra", people: ["Chitra"], isFamily: false },
+  ]);
+
+  const old = buildTripExport(sampleTrip());
+  assert.ok(old.people.every((p) => !("family" in p)));
+  assert.equal(roundTrip(old).preview.families.length, 3);
+});
+
+test("family is trimmed, blank means none, and invalid values are rejected", () => {
+  const withFamily = (family) => { const f = buildTripExport(sampleTrip()); f.people[1].family = family; return f; };
+  assert.equal(roundTrip(withFamily("  Iyer   family ")).data.people[1].family, "Iyer family");
+  assert.ok(!("family" in roundTrip(withFamily("   ")).data.people[1]));
+  assert.doesNotThrow(() => roundTrip(withFamily(null)));
+  assert.doesNotThrow(() => roundTrip(withFamily("F".repeat(40))));
+  assert.throws(() => roundTrip(withFamily("F".repeat(41))), /Person #2: family name must be at most 40/);
+  for (const bad of [5, true, ["Sharma"], { name: "Sharma" }]) {
+    assert.throws(() => roundTrip(withFamily(bad)), /Person #2: family must be text/);
+  }
 });
