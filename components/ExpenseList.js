@@ -2,7 +2,7 @@
 
 import { money, prettyDate } from "@/lib/format";
 
-export default function ExpenseList({ people, expenses, canManage, onRemove }) {
+export default function ExpenseList({ people, expenses, canManage, onEdit, onRemove }) {
   const name = (id) => people.find((p) => p.id === id)?.name ?? "(removed)";
   const sorted = [...expenses].sort((a, b) => b.date.localeCompare(a.date) || b.createdAt - a.createdAt);
 
@@ -28,6 +28,11 @@ export default function ExpenseList({ people, expenses, canManage, onRemove }) {
           </div>
           <div className="expense-side">
             <span className="expense-amt">{money(e.amount)}</span>
+            {canManage && (
+              <button className="icon-btn" title="Edit expense" aria-label={`Edit ${e.description}`} onClick={() => onEdit(e)}>
+                ✏️
+              </button>
+            )}
             {canManage && (
               <button
                 className="icon-btn" title="Delete expense"

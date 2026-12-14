@@ -3,14 +3,21 @@
 import { useState } from "react";
 import { money, todayISO, toCents } from "@/lib/format";
 
-export default function ExpenseForm({ people, onAdd }) {
-  const [description, setDescription] = useState("");
-  const [amount, setAmount] = useState("");
-  const [paidBy, setPaidBy] = useState("");
-  const [date, setDate] = useState(todayISO);
-  const [mode, setMode] = useState("equal");
-  const [excluded, setExcluded] = useState(() => new Set());
-  const [shares, setShares] = useState({});
+// `initial` (an existing expense) switches the form to edit mode: fields are
+// pre-filled and are not cleared after a successful save.
+export default function ExpenseForm({ people, onSubmit, initial = null, onCancel }) {
+  const editing = Boolean(initial);
+  const [description, setDescription] = useState(initial?.description ?? "");
+  const [amount, setAmount] = useState(initial ? initial.amount.toFixed(2) : "");
+  const [paidBy, setPaidBy] = useState(initial?.paidBy ?? "");
+  const [date, setDate] = useState(initial?.date ?? todayISO);
+  const [mode, setMode] = useState(initial?.shares ? "exact" : "equal");
+  const [excluded, setExcluded] = useState(() =>
+    initial ? new Set(people.filter((p) => !initial.splitAmong.includes(p.id)).map((p) => p.id)) : new Set(),
+  );
+  const [shares, setShares] = useState(() =>
+    initial?.shares ? Object.fromEntries(Object.entries(initial.shares).map(([id, v]) => [id, v.toFixed(2)])) : {},
+  );
   const [error, setError] = useState("");
   const [busy, setBusy] = useState(false);
 
@@ -56,12 +63,15 @@ export default function ExpenseForm({ people, onAdd }) {
       splitAmong = Object.keys(shareMap);
     }
 
+    if (busy) return;
     setBusy(true);
     try {
-      await onAdd({ description: desc, amount: totalCents / 100, paidBy: payer, date, splitAmong, shares: shareMap });
-      setDescription("");
-      setAmount("");
-      setShares({});
+      await onSubmit({ description: desc, amount: totalCents / 100, paidBy: payer, date, splitAmong, shares: shareMap });
+      if (!editing) {
+        setDescription("");
+        setAmount("");
+        setShares({});
+      }
     } catch (e) {
       setError(e.message);
     } finally {
@@ -136,7 +146,14 @@ export default function ExpenseForm({ people, onAdd }) {
       </div>
 
       {error && <p className="alert alert-error">{error}</p>}
-      <button className="btn btn-primary" disabled={busy}>{busy ? "Adding…" : "Add expense"}</button>
+      {editing ? (
+        <div className="row end">
+          <button type="button" className="btn btn-ghost" onClick={onCancel} disabled={busy}>Cancel</button>
+          <button className="btn btn-primary" disabled={busy}>{busy ? "Saving…" : "Save changes"}</button>
+        </div>
+      ) : (
+        <button className="btn btn-primary" disabled={busy}>{busy ? "Adding…" : "Add expense"}</button>
+      )}
     </form>
   );
 }

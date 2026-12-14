@@ -8,9 +8,11 @@ A simple Next.js app for splitting trip expenses.
 - **Anyone with the link** can add people and expenses — no sign-in needed.
 - Expenses can be split **equally** (among selected people) or by **exact amounts**.
 - See per person: **paid, share, and net (gets back / owes)** — for all time, **today**, or any date — plus suggested **settle-up** payments.
-- Owner can rename/delete trips, delete expenses/people, turn the link **off**, or **reset** it (old link stops working).
+- Owner can **edit expenses** (✏️ — amount, description, date, payer, split), rename/delete trips, delete expenses/people, turn the link **off**, or **reset** it (old link stops working).
 
 Built with Next.js (static export), plain CSS, and Supabase (Postgres + Auth).
+
+- **Export trip** (⬇ on the trip page) downloads a portable `.json` file. **Import trip** (dashboard) previews it and creates a brand-new trip in your account — nothing existing is changed.
 
 ## 1. Set up Supabase (free)
 
@@ -39,7 +41,27 @@ npm run dev                  # http://localhost:3000
 
 **Vercel alternative:** import the repo, add the same two env vars, deploy (leave `NEXT_PUBLIC_BASE_PATH` unset).
 
+## Tests
+
+```bash
+npm test   # trip file format tests (no setup needed)
+```
+
+Database tests (edit permissions, import ownership/rollback) run against a **local/test** Supabase only, and need Node 22:
+
+```bash
+SUPABASE_TEST_URL=http://127.0.0.1:54321 SUPABASE_TEST_KEY=<publishable key> npx -y node@22 --test tests/*.test.mjs
+```
+
+## Trip file format (schemaVersion 1)
+
+`{ format: "splittripar-trip", schemaVersion: 1, exportedAt, app, trip: { name }, people: [{ key, name }], expenses: [{ description, amount, date, paidBy, split: { type: "equal", among: [keys] } | { type: "exact", shares: { key: amount } }, addedVia, createdAt }] }`
+
+People are referenced by file-local keys (`p1`, `p2`…); no database IDs, user IDs or share tokens are exported.
+
 ## Notes
+
+- **After updating the app, re-run `supabase/schema.sql`** in the SQL Editor (safe to re-run) — it adds the `import_trip` function.
 
 - The publishable key is meant to be public; data is protected by Row Level Security. Link users can only use the trip they have the token for, via validated database functions (they can add, not delete).
 - Anyone with the link can add entries — share it only with your group. Disable or reset it any time.

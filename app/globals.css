@@ -46,6 +46,7 @@ code { background: #eef0f5; padding: 0.1rem 0.35rem; border-radius: 6px; }
 .row { display: flex; align-items: center; gap: 0.6rem; }
 .row.between { justify-content: space-between; }
 .row.wrap { flex-wrap: wrap; }
+.row.end { justify-content: flex-end; }
 .grow { flex: 1; min-width: 0; }
 .columns { display: grid; grid-template-columns: 1fr 1.25fr; gap: 1.25rem; align-items: start; }
 .grid-2 { display: grid; grid-template-columns: 1fr 1fr; gap: 0.75rem; }
@@ -208,3 +209,12 @@ input[type="checkbox"] { width: 17px; height: 17px; accent-color: var(--primary)
   .hide-sm { display: none; }
   .card { padding: 1rem; }
 }
+
+/* Modal (edit expense) */
+.modal-backdrop { position: fixed; inset: 0; background: rgba(17, 24, 39, 0.45); display: flex; align-items: flex-start; justify-content: center; padding: 4vh 1rem; overflow-y: auto; z-index: 30; }
+.modal { width: 100%; max-width: 520px; }
+
+/* Import trip */
+.import-preview { display: flex; flex-direction: column; gap: 0.85rem; }
+.preview-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(140px, 1fr)); gap: 0.75rem; }
+.small-value { font-size: 1rem; }

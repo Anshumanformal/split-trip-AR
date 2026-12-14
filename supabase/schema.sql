@@ -176,3 +176,153 @@ revoke all on function public.trip_by_token(text), public.trip_add_person(text, 
   public.trip_add_expense(text, text, numeric, uuid, date, uuid[], jsonb) from public;
 grant execute on function public.trip_by_token(text), public.trip_add_person(text, text),
   public.trip_add_expense(text, text, numeric, uuid, date, uuid[], jsonb) to anon, authenticated;
+
+-- ======================= Trip import (signed-in users) =======================
+-- Imports a trip file (format "splittripar-trip", schemaVersion 1) as a brand-new
+-- trip owned by the caller. Runs as the caller (RLS applies) and as a single
+-- statement, so any error rolls back the whole import. Ownership always comes
+-- from auth.uid(), never from the file.
+create or replace function public.import_trip(p_data jsonb)
+returns uuid language plpgsql security invoker set search_path = public as $$
+declare
+  v_uid uuid := auth.uid();
+  v_trip uuid;
+  v_people jsonb;
+  v_expenses jsonb;
+  v_map jsonb := '{}';
+  v_person jsonb;
+  v_pid uuid;
+  e jsonb;
+  v_split jsonb;
+  v_among uuid[];
+  v_shares jsonb;
+  v_date date;
+  v_created timestamptz;
+  v_key text;
+  v_val jsonb;
+  i int := 0;
+begin
+  if v_uid is null then
+    raise exception 'Sign in to import a trip';
+  end if;
+  if octet_length(p_data::text) > 5 * 1024 * 1024 then
+    raise exception 'The trip file is too large (max 5 MB)';
+  end if;
+  if jsonb_typeof(p_data) is distinct from 'object' or p_data->>'format' is distinct from 'splittripar-trip' then
+    raise exception 'This is not a SplitTripAR trip file';
+  end if;
+  if p_data->'schemaVersion' is distinct from '1'::jsonb then
+    raise exception 'Unsupported trip file version (%)', coalesce(p_data->>'schemaVersion', 'missing');
+  end if;
+  if jsonb_typeof(p_data->'trip'->'name') is distinct from 'string'
+     or char_length(trim(p_data->'trip'->>'name')) not between 1 and 60 then
+    raise exception 'The trip name is missing or invalid';
+  end if;
+  v_people := p_data->'people';
+  v_expenses := p_data->'expenses';
+  if jsonb_typeof(v_people) is distinct from 'array' or jsonb_typeof(v_expenses) is distinct from 'array' then
+    raise exception 'The file is missing the people or expenses list';
+  end if;
+  if jsonb_array_length(v_people) > 50 then
+    raise exception 'A trip can have at most 50 people';
+  end if;
+  if jsonb_array_length(v_expenses) > 2000 then
+    raise exception 'A trip can have at most 2000 expenses';
+  end if;
+
+  insert into trips (owner_id, name) values (v_uid, trim(p_data->'trip'->>'name')) returning id into v_trip;
+
+  for v_person in select value from jsonb_array_elements(v_people) loop
+    i := i + 1;
+    if jsonb_typeof(v_person->'key') is distinct from 'string' or jsonb_typeof(v_person->'name') is distinct from 'string'
+       or char_length(trim(v_person->>'name')) not between 1 and 40 then
+      raise exception 'Person #%: invalid key or name', i;
+    end if;
+    if v_map ? (v_person->>'key') then
+      raise exception 'Person #%: duplicate key "%"', i, v_person->>'key';
+    end if;
+    begin
+      insert into people (trip_id, name) values (v_trip, trim(v_person->>'name')) returning id into v_pid;
+    exception when unique_violation then
+      raise exception 'Person #%: duplicate name "%"', i, trim(v_person->>'name');
+    end;
+    v_map := v_map || jsonb_build_object(v_person->>'key', v_pid);
+  end loop;
+
+  i := 0;
+  for e in select value from jsonb_array_elements(v_expenses) loop
+    i := i + 1;
+    begin
+      if jsonb_typeof(e) is distinct from 'object' then raise exception 'invalid entry'; end if;
+      if jsonb_typeof(e->'description') is distinct from 'string' or char_length(trim(e->>'description')) not between 1 and 80 then
+        raise exception 'description must be 1-80 characters';
+      end if;
+      if jsonb_typeof(e->'amount') is distinct from 'number'
+         or (e->>'amount')::numeric <= 0 or (e->>'amount')::numeric >= 1e10
+         or round((e->>'amount')::numeric, 2) <> (e->>'amount')::numeric then
+        raise exception 'invalid amount';
+      end if;
+      if jsonb_typeof(e->'date') is distinct from 'string' or e->>'date' !~ '^\d{4}-\d{2}-\d{2}$' then
+        raise exception 'invalid date';
+      end if;
+      begin
+        v_date := (e->>'date')::date;
+      exception when others then
+        raise exception 'invalid date';
+      end;
+      if jsonb_typeof(e->'paidBy') is distinct from 'string' or not v_map ? (e->>'paidBy') then
+        raise exception 'the payer isn''t in the people list';
+      end if;
+      if e ? 'addedVia' and (e->>'addedVia') not in ('owner', 'link') then
+        raise exception 'invalid "addedVia"';
+      end if;
+
+      v_split := e->'split';
+      v_shares := null;
+      if jsonb_typeof(v_split) is distinct from 'object' then
+        raise exception 'missing split';
+      elsif v_split->>'type' = 'equal' then
+        if jsonb_typeof(v_split->'among') is distinct from 'array' then raise exception 'missing split people'; end if;
+        if exists (select 1 from jsonb_array_elements(v_split->'among') k
+                   where jsonb_typeof(k) <> 'string' or not v_map ? (k #>> '{}')) then
+          raise exception 'the split includes someone who isn''t in the people list';
+        end if;
+        v_among := array(select (v_map->>(k #>> '{}'))::uuid from jsonb_array_elements(v_split->'among') k);
+      elsif v_split->>'type' = 'exact' then
+        if jsonb_typeof(v_split->'shares') is distinct from 'object' then raise exception 'missing split amounts'; end if;
+        v_shares := '{}';
+        for v_key, v_val in select key, value from jsonb_each(v_split->'shares') loop
+          if not v_map ? v_key then
+            raise exception 'the split includes someone who isn''t in the people list';
+          end if;
+          v_shares := v_shares || jsonb_build_object(v_map->>v_key, v_val);
+        end loop;
+        v_among := array(select key::uuid from jsonb_each(v_shares));
+      else
+        raise exception 'unknown split type';
+      end if;
+
+      v_created := now();
+      if jsonb_typeof(e->'createdAt') = 'string' then
+        begin
+          v_created := (e->>'createdAt')::timestamptz;
+        exception when others then
+          v_created := now();
+        end;
+      end if;
+
+      -- validate_expense() trigger re-checks payer/split membership and that shares add up.
+      insert into expenses (trip_id, description, amount, paid_by, expense_date, split_among, shares, added_via, created_at)
+      values (v_trip, trim(e->>'description'), (e->>'amount')::numeric, (v_map->>(e->>'paidBy'))::uuid,
+              v_date, v_among, v_shares, coalesce(e->>'addedVia', 'owner'), v_created);
+    exception when others then
+      raise exception 'Expense #%: %', i, sqlerrm;
+    end;
+  end loop;
+
+  return v_trip;
+end;
+$$;
+
+revoke all on function public.import_trip(jsonb) from public, anon;
+grant execute on function public.import_trip(jsonb) to authenticated;

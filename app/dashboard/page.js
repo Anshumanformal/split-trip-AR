@@ -5,6 +5,7 @@ import Link from "next/link";
 import { useRouter } from "next/navigation";
 import { useAuth } from "@/components/AuthProvider";
 import { supabase, check } from "@/lib/supabase";
+import ImportTrip from "@/components/ImportTrip";
 
 export default function Dashboard() {
   const { session, loading } = useAuth();
@@ -57,6 +58,10 @@ export default function Dashboard() {
         <button className="btn btn-primary" disabled={busy || !name.trim()}>{busy ? "Creating…" : "+ Create trip"}</button>
       </form>
       {error && <p className="alert alert-error">{error}</p>}
+      <ImportTrip
+        existingNames={(trips || []).map((t) => t.name)}
+        onImported={(id) => router.push(`/trip/?id=${id}&imported=1`)}
+      />
 
       {trips === null ? (
         <div className="loading">Loading trips…</div>

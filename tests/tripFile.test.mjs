@@ -1,0 +1,117 @@
+import { test } from "node:test";
+import assert from "node:assert/strict";
+import { buildTripExport, parseTripFile, tripFileName, TRIP_FILE_SCHEMA_VERSION } from "../lib/tripFile.js";
+
+const A = "11111111-1111-1111-1111-111111111111";
+const B = "22222222-2222-2222-2222-222222222222";
+const C = "33333333-3333-3333-3333-333333333333";
+
+function sampleTrip() {
+  return {
+    trip: { id: "trip-uuid", name: "Goa Trip", share_token: "secret-token", link_enabled: true },
+    people: [{ id: A, name: "Anshuman" }, { id: B, name: "Bob" }, { id: C, name: "Chitra" }],
+    expenses: [
+      { id: "e2", description: "Taxi", amount: 100, paidBy: B, date: "2026-12-10", splitAmong: [A, B, C],
+        shares: { [A]: 20, [B]: 30, [C]: 50 }, addedVia: "link", createdAt: Date.parse("2026-12-10T10:00:00Z") },
+      { id: "e1", description: "Hotel", amount: 300, paidBy: A, date: "2026-12-09", splitAmong: [A, B],
+        shares: null, addedVia: "owner", createdAt: Date.parse("2026-12-09T10:00:00Z") },
+    ],
+  };
+}
+
+const roundTrip = (obj) => parseTripFile(JSON.stringify(obj));
+
+test("exports a trip with multiple expenses without DB ids or secrets", () => {
+  const out = buildTripExport(sampleTrip(), new Date("2026-12-14T00:00:00Z"));
+  assert.equal(out.format, "splittripar-trip");
+  assert.equal(out.schemaVersion, TRIP_FILE_SCHEMA_VERSION);
+  assert.equal(out.exportedAt, "2026-12-14T00:00:00.000Z");
+  assert.deepEqual(out.trip, { name: "Goa Trip" });
+  assert.deepEqual(out.people, [{ key: "p1", name: "Anshuman" }, { key: "p2", name: "Bob" }, { key: "p3", name: "Chitra" }]);
+  assert.equal(out.expenses.length, 2);
+  // ordered by creation, relationships mapped to person keys
+  assert.deepEqual(out.expenses[0], {
+    description: "Hotel", amount: 300, date: "2026-12-09", paidBy: "p1",
+    split: { type: "equal", among: ["p1", "p2"] }, addedVia: "owner", createdAt: "2026-12-09T10:00:00.000Z",
+  });
+  assert.deepEqual(out.expenses[1].split, { type: "exact", shares: { p1: 20, p2: 30, p3: 50 } });
+  const text = JSON.stringify(out);
+  for (const secret of [A, B, C, "trip-uuid", "secret-token", "e1", "e2"]) assert.ok(!text.includes(`"${secret}"`), secret);
+});
+
+test("exports and re-imports a trip with no expenses", () => {
+  const data = sampleTrip();
+  data.expenses = [];
+  const { preview } = roundTrip(buildTripExport(data));
+  assert.deepEqual(preview.people, ["Anshuman", "Bob", "Chitra"]);
+  assert.equal(preview.expenseCount, 0);
+  assert.equal(preview.total, 0);
+  assert.equal(preview.from, null);
+});
+
+test("parses a valid export and builds the preview", () => {
+  const { data, preview } = roundTrip(buildTripExport(sampleTrip()));
+  assert.equal(data.expenses.length, 2);
+  assert.deepEqual(preview, {
+    name: "Goa Trip", people: ["Anshuman", "Bob", "Chitra"], expenseCount: 2, total: 400,
+    from: "2026-12-09", to: "2026-12-10", exportedAt: data.exportedAt,
+  });
+});
+
+test("rejects invalid JSON and non-trip files", () => {
+  assert.throws(() => parseTripFile("{not json"), /isn't valid JSON/);
+  assert.throws(() => parseTripFile("[]"), /isn't a SplitTripAR trip file/);
+  assert.throws(() => parseTripFile(JSON.stringify({ hello: 1 })), /isn't a SplitTripAR trip file/);
+});
+
+test("rejects unsupported schema versions", () => {
+  const f = buildTripExport(sampleTrip());
+  for (const v of [2, "1", 0, undefined]) {
+    assert.throws(() => roundTrip({ ...f, schemaVersion: v }), /Unsupported trip file version/);
+  }
+});
+
+test("rejects missing mandatory fields", () => {
+  const f = buildTripExport(sampleTrip());
+  assert.throws(() => roundTrip({ ...f, trip: {} }), /trip name/);
+  assert.throws(() => roundTrip({ ...f, people: undefined }), /people or expenses/);
+  assert.throws(() => roundTrip({ ...f, expenses: undefined }), /people or expenses/);
+  const noDesc = structuredClone(f);
+  delete noDesc.expenses[0].description;
+  assert.throws(() => roundTrip(noDesc), /Expense #1: description/);
+});
+
+test("rejects invalid amounts and dates", () => {
+  const f = buildTripExport(sampleTrip());
+  const bad = (mut) => { const c = structuredClone(f); mut(c.expenses[0]); return c; };
+  for (const amount of [0, -5, "300", 1.234, null]) {
+    assert.throws(() => roundTrip(bad((e) => { e.amount = amount; })), /Expense #1: invalid amount/);
+  }
+  for (const date of ["2026-02-30", "09/12/2026", "1999-12-31", ""]) {
+    assert.throws(() => roundTrip(bad((e) => { e.date = date; })), /Expense #1: invalid date/);
+  }
+  assert.throws(() => roundTrip(bad((e) => { e.split = { type: "exact", shares: { p1: 100, p2: 100 } }; })), /don't add up/);
+});
+
+test("rejects expenses referencing missing people and duplicate people", () => {
+  const f = buildTripExport(sampleTrip());
+  const c1 = structuredClone(f);
+  c1.expenses[0].paidBy = "p9";
+  assert.throws(() => roundTrip(c1), /payer isn't in the people list/);
+  const c2 = structuredClone(f);
+  c2.expenses[0].split.among = ["p1", "ghost"];
+  assert.throws(() => roundTrip(c2), /isn't in the people list/);
+  const c3 = structuredClone(f);
+  c3.people[1].name = " anshuman ";
+  assert.throws(() => roundTrip(c3), /duplicate name/);
+});
+
+test("rejects files over the size limits", () => {
+  const f = buildTripExport(sampleTrip());
+  const many = { ...f, expenses: Array.from({ length: 2001 }, () => f.expenses[0]) };
+  assert.throws(() => roundTrip(many), /at most 2000 expenses/);
+});
+
+test("builds a safe file name", () => {
+  assert.equal(tripFileName("Goa / Trip 2026!", new Date("2026-12-14T00:00:00Z")), "splittripar-goa-trip-2026-2026-12-14.json");
+});

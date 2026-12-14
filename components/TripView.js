@@ -7,13 +7,16 @@ import Summary from "./Summary";
 import ExpenseList from "./ExpenseList";
 import SharePanel from "./SharePanel";
 import { money, todayISO, prettyDate } from "@/lib/format";
+import { buildTripExport, tripFileName } from "@/lib/tripFile";
 
-export default function TripView({ api, onDeleted }) {
+export default function TripView({ api, onDeleted, initialNotice = null }) {
   const [data, setData] = useState(null);
   const [loadError, setLoadError] = useState("");
   const [notice, setNotice] = useState(null);
   const [refreshing, setRefreshing] = useState(false);
   const [filterDate, setFilterDate] = useState(null); // null = all time
+  const [editing, setEditing] = useState(null); // expense being edited
+  const [exporting, setExporting] = useState(false);
 
   const flash = useCallback((text, kind = "error") => {
     setNotice({ text, kind });
@@ -35,6 +38,17 @@ export default function TripView({ api, onDeleted }) {
   useEffect(() => {
     load();
   }, [load]);
+
+  useEffect(() => {
+    if (initialNotice) flash(initialNotice, "ok");
+  }, [initialNotice, flash]);
+
+  useEffect(() => {
+    if (!editing) return;
+    const onKey = (ev) => ev.key === "Escape" && setEditing(null);
+    window.addEventListener("keydown", onKey);
+    return () => window.removeEventListener("keydown", onKey);
+  }, [editing]);
 
   const filtered = useMemo(
     () => (data ? (filterDate ? data.expenses.filter((e) => e.date === filterDate) : data.expenses) : []),
@@ -66,6 +80,12 @@ export default function TripView({ api, onDeleted }) {
       patch({ expenses: [...expenses, created] });
       flash("Expense added.", "ok");
     },
+    updateExpense: async (id, e) => {
+      const updated = await api.updateExpense(id, e); // errors are shown inside the edit form
+      setData((d) => ({ ...d, expenses: d.expenses.map((x) => (x.id === id ? updated : x)) }));
+      setEditing(null);
+      flash("Expense updated.", "ok");
+    },
     removeExpense: async (id) => {
       try {
         await api.removeExpense(id);
@@ -86,6 +106,29 @@ export default function TripView({ api, onDeleted }) {
   async function rename() {
     const name = (prompt("Trip name:", trip.name) || "").trim();
     if (name && name !== trip.name) await actions.updateTrip({ name: name.slice(0, 60) });
+  }
+
+  async function exportTrip() {
+    setExporting(true);
+    try {
+      // Export the latest saved data, including anything added via the link since the page loaded.
+      const fresh = await api.load();
+      setData(fresh);
+      const blob = new Blob([JSON.stringify(buildTripExport(fresh), null, 2)], { type: "application/json" });
+      const url = URL.createObjectURL(blob);
+      const a = document.createElement("a");
+      a.href = url;
+      a.download = tripFileName(fresh.trip.name);
+      document.body.appendChild(a);
+      a.click();
+      a.remove();
+      URL.revokeObjectURL(url);
+      flash("Trip exported.", "ok");
+    } catch (e) {
+      flash(`Export failed: ${e.message}`);
+    } finally {
+      setExporting(false);
+    }
   }
 
   async function remove() {
@@ -110,6 +153,7 @@ export default function TripView({ api, onDeleted }) {
         </div>
         <div className="row">
           <button className="btn btn-ghost btn-sm" onClick={load} disabled={refreshing}>{refreshing ? "Refreshing…" : "↻ Refresh"}</button>
+          <button className="btn btn-ghost btn-sm" onClick={exportTrip} disabled={exporting}>{exporting ? "Exporting…" : "⬇ Export trip"}</button>
           {api.canManage && (
             <>
               <button className="btn btn-ghost btn-sm" onClick={rename}>Rename</button>
@@ -134,7 +178,7 @@ export default function TripView({ api, onDeleted }) {
         <div className="stack-lg">
           <section className="card">
             <h2>Add expense</h2>
-            <ExpenseForm people={people} onAdd={actions.addExpense} />
+            <ExpenseForm people={people} onSubmit={actions.addExpense} />
           </section>
           <section className="card">
             <h2>People</h2>
@@ -170,10 +214,25 @@ export default function TripView({ api, onDeleted }) {
 
           <section className="card">
             <h2>Expenses</h2>
-            <ExpenseList people={people} expenses={filtered} canManage={api.canManage} onRemove={actions.removeExpense} />
+            <ExpenseList
+              people={people} expenses={filtered} canManage={api.canManage}
+              onEdit={setEditing} onRemove={actions.removeExpense}
+            />
           </section>
         </div>
       </div>
+
+      {editing && (
+        <div className="modal-backdrop" onMouseDown={(ev) => ev.target === ev.currentTarget && setEditing(null)}>
+          <section className="card modal" role="dialog" aria-modal="true" aria-labelledby="edit-expense-title">
+            <h2 id="edit-expense-title">Edit expense</h2>
+            <ExpenseForm
+              key={editing.id} people={people} initial={editing}
+              onSubmit={(e) => actions.updateExpense(editing.id, e)} onCancel={() => setEditing(null)}
+            />
+          </section>
+        </div>
+      )}
     </div>
   );
 }
