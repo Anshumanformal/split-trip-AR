@@ -9,6 +9,7 @@ A simple Next.js app for splitting trip expenses.
 - Expenses can be split **equally** (among selected people) or by **exact amounts**.
 - See per person: **paid, share, and net (gets back / owes)** — for all time, **today**, or any date — plus suggested **settle-up** payments.
 - Owner can **edit expenses** (amount, description, date, payer, split), rename/delete trips and delete expenses/people.
+- **Mark as paid** (owner): each suggested settle-up payment has a **Mark as paid** button. It records the payback (shown as a *Settlement* in the expense list, not counted as spending) and recalculates balances. When the last balance is paid, the trip **locks automatically** (in the same database transaction). Delete a settlement entry to undo it (unlock first if the trip is locked).
 - **Lock trip** (owner): once everything is settled, lock the trip to make it read-only for everyone — including the owner and Editable links. Viewing, balances and export keep working. **Unlock** restores each link's own permission.
 
 Built with Next.js (static export), plain CSS, and Supabase (Postgres + Auth).
@@ -72,13 +73,15 @@ SUPABASE_TEST_URL=http://127.0.0.1:54321 SUPABASE_TEST_KEY=<publishable key> npx
 
 ## Trip file format (schemaVersion 1)
 
-`{ format: "splittripar-trip", schemaVersion: 1, exportedAt, app, trip: { name }, people: [{ key, name }], expenses: [{ description, amount, date, paidBy, split: { type: "equal", among: [keys] } | { type: "exact", shares: { key: amount } }, addedVia, createdAt }] }`
+`{ format: "splittripar-trip", schemaVersion: 1, exportedAt, app, trip: { name }, people: [{ key, name }], expenses: [{ description, amount, date, paidBy, split: { type: "equal", among: [keys] } | { type: "exact", shares: { key: amount } }, addedVia, kind?, createdAt }] }`
+
+`kind: "settlement"` (optional) marks a recorded payback from `paidBy` to the single person in `among`.
 
 People are referenced by file-local keys (`p1`, `p2`…); no database IDs, user IDs or share tokens are exported.
 
 ## Notes
 
-- **After updating the app, re-run `supabase/schema.sql`** in the SQL Editor (safe to re-run). It adds trip locking, share links and trip import. Links created before share links existed become **Editable** links (what they were), so they keep working; links that were turned off become revoked.
+- **After updating the app, re-run `supabase/schema.sql`** in the SQL Editor (safe to re-run). It adds trip locking, share links, trip import and mark-as-paid settlements. Links created before share links existed become **Editable** links (what they were), so they keep working; links that were turned off become revoked.
 - Locks, link permissions and ownership are enforced in the database, not just hidden in the UI.
 
 - The publishable key is meant to be public; data is protected by Row Level Security. Link users can only use the trip they have the token for, via validated database functions (Editable links can add and edit, never delete).

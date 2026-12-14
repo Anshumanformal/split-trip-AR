@@ -88,3 +88,17 @@ test("PDFs render for combined and single-trip reports", async () => {
     assert.ok(doc.getNumberOfPages() >= 1);
   }
 });
+
+test("recorded paybacks settle balances but aren't counted as spending", () => {
+  const paid = { ...goa, expenses: [...goa.expenses, { ...ex(9, 99.75, "b", ["a"], "2026-03-04", "Settlement payment"), kind: "settlement" }] };
+  const r = buildTripReport(paid);
+  const t = r.trips[0];
+  assert.equal(t.totalC, 40050);
+  assert.equal(t.expenseCount, 2);
+  assert.equal(t.paidBackC, 9975);
+  assert.deepEqual(t.settlements, []);
+  assert.ok(t.balances.every((b) => b.net === 0));
+  assert.equal(t.balances.find((b) => b.name === "Ravi").paid, 10050);
+  assert.ok(r.insights.some((i) => /fully settled/.test(i)));
+  assert.ok(r.topExpenses.every((e) => e.description !== "Settlement payment"));
+});

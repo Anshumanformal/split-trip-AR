@@ -20,7 +20,7 @@ export default function TripCard({ trip: t }) {
       </div>
       <div className="trip-card-meta">
         <span><Icon name="users" size={14} /> {t.people.length} {t.people.length === 1 ? "person" : "people"}</span>
-        <span><Icon name="receipt" size={14} /> {t.expenses.length} expense{t.expenses.length === 1 ? "" : "s"}</span>
+        <span><Icon name="receipt" size={14} /> {t.spend.length} expense{t.spend.length === 1 ? "" : "s"}</span>
         <span><Icon name="link" size={14} /> {t.links} link{t.links === 1 ? "" : "s"}</span>
       </div>
       <div className="trip-card-foot">

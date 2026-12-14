@@ -1,7 +1,7 @@
 "use client";
 
 import { useState } from "react";
-import { computeTotals } from "@/lib/calc";
+import { computeTotals, spendingOnly } from "@/lib/calc";
 import { money } from "@/lib/format";
 import Icon from "./ui/Icon";
 import { useConfirm } from "./ui/Confirm";
@@ -12,7 +12,7 @@ export default function People({ people, expenses, canAdd = true, canManage, onA
   const [name, setName] = useState("");
   const [error, setError] = useState("");
   const [busy, setBusy] = useState(false);
-  const totals = computeTotals(people, expenses);
+  const totals = computeTotals(people, spendingOnly(expenses));
 
   async function submit(ev) {
     ev.preventDefault();

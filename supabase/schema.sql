@@ -51,8 +51,13 @@ create table if not exists public.expenses (
   split_among uuid[] not null,
   shares jsonb, -- null = equal split; otherwise { "<person_id>": amount, ... }
   added_via text not null default 'owner' check (added_via in ('owner', 'link')),
+  -- 'settlement' = a recorded payback (paid_by pays split_among[1]); counts towards
+  -- balances but not towards spending.
+  kind text not null default 'expense' check (kind in ('expense', 'settlement')),
   created_at timestamptz not null default now()
 );
+alter table public.expenses add column if not exists kind text not null default 'expense'
+  check (kind in ('expense', 'settlement'));
 create index if not exists expenses_trip_idx on public.expenses (trip_id, expense_date);
 
 -- Validates every expense, whether added by the owner or through a share link.
@@ -62,6 +67,9 @@ declare
   v_found int;
   v_sum numeric;
 begin
+  if tg_op = 'UPDATE' then
+    new.kind := old.kind; -- an expense can't become a payment or vice versa
+  end if;
   if not exists (select 1 from people where id = new.paid_by and trip_id = new.trip_id) then
     raise exception 'The payer is not part of this trip';
   end if;
@@ -91,6 +99,10 @@ begin
     if v_sum <> new.amount then
       raise exception 'Split amounts (%) must add up to the total (%)', v_sum, new.amount;
     end if;
+  end if;
+  if new.kind = 'settlement'
+     and (new.shares is not null or cardinality(new.split_among) <> 1 or new.split_among[1] = new.paid_by) then
+    raise exception 'A payment must go from one person to one other person';
   end if;
   return new;
 end;
@@ -289,7 +301,7 @@ begin
                             'id', e.id, 'description', e.description, 'amount', e.amount,
                             'paid_by', e.paid_by, 'expense_date', e.expense_date,
                             'split_among', e.split_among, 'shares', e.shares,
-                            'added_via', e.added_via, 'created_at', e.created_at) order by e.created_at)
+                            'added_via', e.added_via, 'kind', e.kind, 'created_at', e.created_at) order by e.created_at)
                           from expenses e where e.trip_id = v_id), '[]'::json));
 end;
 $$;
@@ -339,7 +351,7 @@ declare
 begin
   update expenses set description = trim(p_description), amount = p_amount, paid_by = p_paid_by,
     expense_date = p_date, split_among = p_split_among, shares = p_shares
-  where id = p_id and trip_id = v_id
+  where id = p_id and trip_id = v_id and kind = 'expense'
   returning * into r;
   if r.id is null then
     raise exception 'This expense no longer exists or you don''t have permission to edit it.';
@@ -355,6 +367,78 @@ revoke all on function public.trip_by_token(text), public.trip_add_person(text, 
 grant execute on function public.trip_by_token(text), public.trip_add_person(text, text),
   public.trip_add_expense(text, text, numeric, uuid, date, uuid[], jsonb),
   public.trip_update_expense(text, uuid, text, numeric, uuid, date, uuid[], jsonb) to anon, authenticated;
+
+-- ======================= Settling up (admin only) =======================
+
+-- Net balance per person in paise (paid minus share), exactly like lib/calc.js:
+-- equal splits give the leftover paise to the first people in split order.
+create or replace function public.trip_balances(p_trip uuid)
+returns table (person_id uuid, bal bigint) language sql stable security invoker set search_path = public as $$
+  with ex as (
+    select e.*, round(e.amount * 100)::bigint as c from expenses e where e.trip_id = p_trip
+  ), parts as (
+    select paid_by as pid, c as amt from ex
+    union all
+    select j.key::uuid, -round((j.value #>> '{}')::numeric * 100)::bigint
+    from ex, jsonb_each(ex.shares) j where ex.shares is not null
+    union all
+    select u.pid, -(ex.c / cardinality(ex.split_among)
+                    + case when u.ord <= ex.c % cardinality(ex.split_among) then 1 else 0 end)
+    from ex, unnest(ex.split_among) with ordinality u(pid, ord) where ex.shares is null
+  )
+  select p.id, coalesce(sum(parts.amt), 0)::bigint
+  from people p left join parts on parts.pid = p.id
+  where p.trip_id = p_trip
+  group by p.id;
+$$;
+
+-- Records that p_from paid p_to back. Locks the trip automatically once nobody owes
+-- anything. Runs as the caller, so RLS limits it to the trip's owner.
+create or replace function public.trip_mark_paid(p_trip uuid, p_from uuid, p_to uuid, p_amount numeric)
+returns json language plpgsql security invoker set search_path = public as $$
+declare
+  v_locked boolean;
+  v_from bigint;
+  v_to bigint;
+  r expenses;
+  t trips;
+begin
+  -- FOR UPDATE: waits for in-flight expense changes and blocks new ones until done.
+  select is_locked into v_locked from trips where id = p_trip and owner_id = auth.uid() for update;
+  if not found then
+    raise exception 'Only the trip admin can mark payments as paid';
+  end if;
+  if v_locked then
+    raise exception 'This trip is locked by the admin. No changes can be made.';
+  end if;
+  if p_amount is null or p_amount <= 0 or round(p_amount, 2) <> p_amount then
+    raise exception 'Invalid amount';
+  end if;
+  select bal into v_from from trip_balances(p_trip) where person_id = p_from;
+  select bal into v_to from trip_balances(p_trip) where person_id = p_to;
+  if v_from is null or v_to is null or p_from = p_to then
+    raise exception 'Both people must be part of this trip';
+  end if;
+  if round(p_amount * 100) > least(-v_from, v_to) then
+    raise exception 'Balances have changed. Refresh and try again.';
+  end if;
+
+  insert into expenses (trip_id, description, amount, paid_by, expense_date, split_among, kind)
+  values (p_trip, 'Settlement payment', p_amount, p_from, current_date, array[p_to], 'settlement')
+  returning * into r;
+
+  if not exists (select 1 from trip_balances(p_trip) where bal <> 0) then
+    update trips set is_locked = true where id = p_trip;
+  end if;
+  select * into t from trips where id = p_trip;
+  return json_build_object(
+    'expense', to_json(r),
+    'trip', json_build_object('id', t.id, 'name', t.name, 'is_locked', t.is_locked, 'locked_at', t.locked_at));
+end;
+$$;
+
+revoke all on function public.trip_balances(uuid), public.trip_mark_paid(uuid, uuid, uuid, numeric) from public, anon;
+grant execute on function public.trip_balances(uuid), public.trip_mark_paid(uuid, uuid, uuid, numeric) to authenticated;
 
 -- ======================= Trip import (signed-in users) =======================
 -- Imports a trip file (format "splittripar-trip", schemaVersion 1) as a brand-new
@@ -455,6 +539,9 @@ begin
       if e ? 'addedVia' and (e->>'addedVia') not in ('owner', 'link') then
         raise exception 'invalid "addedVia"';
       end if;
+      if e ? 'kind' and (e->>'kind') not in ('expense', 'settlement') then
+        raise exception 'invalid "kind"';
+      end if;
 
       v_split := e->'split';
       v_shares := null;
@@ -491,9 +578,9 @@ begin
       end if;
 
       -- validate_expense() trigger re-checks payer/split membership and that shares add up.
-      insert into expenses (trip_id, description, amount, paid_by, expense_date, split_among, shares, added_via, created_at)
+      insert into expenses (trip_id, description, amount, paid_by, expense_date, split_among, shares, added_via, kind, created_at)
       values (v_trip, trim(e->>'description'), (e->>'amount')::numeric, (v_map->>(e->>'paidBy'))::uuid,
-              v_date, v_among, v_shares, coalesce(e->>'addedVia', 'owner'), v_created);
+              v_date, v_among, v_shares, coalesce(e->>'addedVia', 'owner'), coalesce(e->>'kind', 'expense'), v_created);
     exception when others then
       raise exception 'Expense #%: %', i, sqlerrm;
     end;

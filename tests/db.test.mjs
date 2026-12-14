@@ -5,6 +5,7 @@ import { test, before } from "node:test";
 import assert from "node:assert/strict";
 import { createClient } from "@supabase/supabase-js";
 import { buildTripExport } from "../lib/tripFile.js";
+import { computeSettlements, computeTotals } from "../lib/calc.js";
 
 const URL = process.env.SUPABASE_TEST_URL;
 const KEY = process.env.SUPABASE_TEST_KEY;
@@ -17,7 +18,7 @@ const ok = ({ data, error }) => {
 };
 const toExpense = (r) => ({
   id: r.id, description: r.description, amount: Number(r.amount), paidBy: r.paid_by, date: r.expense_date,
-  splitAmong: r.split_among, shares: r.shares, addedVia: r.added_via, createdAt: Date.parse(r.created_at),
+  splitAmong: r.split_among, shares: r.shares, addedVia: r.added_via, kind: r.kind, createdAt: Date.parse(r.created_at),
 });
 
 let alice, bob, anon, aliceTrip, people, hotel, taxi;
@@ -352,4 +353,102 @@ test("lock: a change in progress finishes before the lock, and nothing gets in a
   assert.match(await errOf(addViaLink(link.token, lf, "Race late")), LOCKED);
   assert.equal(ok(await alice.from("expenses").select("id").eq("trip_id", lf.tripId).like("description", "Race %")).length, rows.length);
   ok(await alice.from("trips").update({ is_locked: false }).eq("id", lf.tripId));
+});
+
+// ---------- Mark as paid & auto-lock ----------
+
+async function settleFixture() {
+  const tripId = ok(await alice.from("trips").insert({ name: "Coorg Trip" }).select("id").single()).id;
+  const ppl = ok(await alice.from("people").insert(["Asha", "Ravi", "Meena"].map((name) => ({ trip_id: tripId, name }))).select("id,name"));
+  const [a, b, c] = ppl.map((p) => p.id);
+  // 100.01 split 3 ways exercises the leftover-paise rule; the exact split exercises shares.
+  ok(await alice.from("expenses").insert([
+    { trip_id: tripId, description: "Hotel", amount: 100.01, paid_by: a, expense_date: "2026-12-12", split_among: [b, a, c] },
+    { trip_id: tripId, description: "Cab", amount: 90, paid_by: b, expense_date: "2026-12-13", split_among: [a, c], shares: { [a]: 30, [c]: 60 } },
+  ]));
+  const token = ok(await alice.from("share_links").insert({ trip_id: tripId, permission: "editable" }).select("token").single()).token;
+  return { tripId, a, b, c, people: ppl, token };
+}
+
+const pending = async (c, f) => {
+  const exp = ok(await c.from("expenses").select("*").eq("trip_id", f.tripId).order("created_at")).map(toExpense);
+  return computeSettlements(computeTotals(f.people, exp));
+};
+const markPaid = (c, f, s, amt = s.amt / 100) => c.rpc("trip_mark_paid", { p_trip: f.tripId, p_from: s.from, p_to: s.to, p_amount: amt });
+
+let sf;
+
+test("settle: database balances match the app's calculation exactly", { skip }, async () => {
+  sf = await settleFixture();
+  const exp = ok(await alice.from("expenses").select("*").eq("trip_id", sf.tripId)).map(toExpense);
+  const js = computeTotals(sf.people, exp);
+  const db = ok(await alice.rpc("trip_balances", { p_trip: sf.tripId }));
+  assert.equal(db.length, 3);
+  for (const r of db) assert.equal(Number(r.bal), js[r.person_id].paid - js[r.person_id].share);
+});
+
+test("settle: only the admin can mark a payment as paid", { skip }, async () => {
+  const [s] = await pending(alice, sf);
+  assert.match(await errOf(markPaid(bob, sf, s)), /Only the trip admin/);
+  assert.match(await errOf(markPaid(anon, sf, s)), /permission denied/);
+  // Editable links can't create payments or turn an expense into one.
+  const row = ok(await anon.rpc("trip_add_expense", {
+    p_token: sf.token, p_description: "Tea", p_amount: 3, p_paid_by: sf.a, p_date: "2026-12-13", p_split_among: [sf.a, sf.b, sf.c], p_shares: null,
+  }));
+  assert.equal(row.kind, "expense");
+  ok(await alice.from("expenses").delete().eq("id", row.id));
+});
+
+test("settle: overpaying or paying the wrong way is rejected", { skip }, async () => {
+  const [s] = await pending(alice, sf);
+  assert.match(await errOf(markPaid(alice, sf, s, (s.amt + 1) / 100)), /Balances have changed/);
+  assert.match(await errOf(markPaid(alice, sf, { from: s.to, to: s.from, amt: s.amt })), /Balances have changed/);
+  assert.match(await errOf(markPaid(alice, sf, s, 0)), /Invalid amount/);
+});
+
+test("settle: paying the last balance locks the trip; earlier payments don't", { skip }, async () => {
+  let list = await pending(alice, sf);
+  assert.ok(list.length >= 2, "fixture should need several payments");
+  while (list.length) {
+    const res = ok(await markPaid(alice, sf, list[0]));
+    assert.equal(res.expense.kind, "settlement");
+    assert.deepEqual(res.expense.split_among, [list[0].to]);
+    list = await pending(alice, sf);
+    assert.equal(res.trip.is_locked, list.length === 0);
+  }
+  const trip = ok(await alice.from("trips").select("is_locked,locked_at,locked_by").eq("id", sf.tripId).single());
+  const { data: me } = await alice.auth.getUser();
+  assert.equal(trip.is_locked, true);
+  assert.ok(trip.locked_at);
+  assert.equal(trip.locked_by, me.user.id);
+  const view = ok(await anon.rpc("trip_by_token", { p_token: sf.token }));
+  assert.equal(view.trip.is_locked, true);
+  assert.ok(view.expenses.some((e) => e.kind === "settlement"));
+});
+
+test("settle: payments are protected while locked and keep their kind", { skip }, async () => {
+  const pay = ok(await alice.from("expenses").select("*").eq("trip_id", sf.tripId).eq("kind", "settlement").limit(1).single());
+  assert.match(await errOf(alice.from("expenses").delete().eq("id", pay.id)), /locked/);
+  ok(await alice.from("trips").update({ is_locked: false }).eq("id", sf.tripId));
+  // A payment can't be edited through a link, or changed into an expense.
+  assert.match(await errOf(anon.rpc("trip_update_expense", {
+    p_token: sf.token, p_id: pay.id, p_description: "x", p_amount: 1, p_paid_by: sf.a, p_date: "2026-12-13", p_split_among: [sf.b], p_shares: null,
+  })), /no longer exists/);
+  const after = ok(await alice.from("expenses").update({ kind: "expense" }).eq("id", pay.id).select("kind").single());
+  assert.equal(after.kind, "settlement");
+  assert.match(await errOf(alice.from("expenses").update({ split_among: [pay.paid_by] }).eq("id", pay.id)), /one person to one other/);
+  // Undoing a payment reopens a balance.
+  ok(await alice.from("expenses").delete().eq("id", pay.id));
+  assert.ok((await pending(alice, sf)).length > 0);
+});
+
+test("settle: export and import keep payments as payments", { skip }, async () => {
+  const source = await loadTrip(alice, sf.tripId);
+  const file = JSON.parse(JSON.stringify(buildTripExport(source)));
+  assert.ok(file.expenses.some((e) => e.kind === "settlement"));
+  const id = ok(await bob.rpc("import_trip", { p_data: file }));
+  const copy = await loadTrip(bob, id);
+  assert.equal(copy.expenses.filter((e) => e.kind === "settlement").length, source.expenses.filter((e) => e.kind === "settlement").length);
+  file.expenses[0].kind = "refund";
+  assert.match(await errOf(bob.rpc("import_trip", { p_data: file })), /invalid "kind"/);
 });

@@ -16,7 +16,7 @@ import { useToast } from "./ui/Toast";
 import { Alert, EmptyState, Skeleton, StatCard, TripStatus, PermissionBadge } from "./ui/Primitives";
 import { money, todayISO, prettyDate } from "@/lib/format";
 import { buildTripExport, tripFileName } from "@/lib/tripFile";
-import { computeTotals, computeSettlements } from "@/lib/calc";
+import { computeTotals, computeSettlements, isPayment, spendingOnly } from "@/lib/calc";
 
 function dateRange(expenses) {
   if (!expenses.length) return null;
@@ -153,11 +153,15 @@ export default function TripView({ api, onDeleted, initialNotice = null, onLoade
   const canEdit = !locked && !readonlyLink; // add/edit people and expenses
   const canDelete = isOwner && !locked;
 
-  const allTotal = expenses.reduce((s, e) => s + e.amount, 0);
-  const total = filtered.reduce((s, e) => s + e.amount, 0);
+  // Spending figures exclude recorded paybacks; balances and settle-up include them.
+  const spend = spendingOnly(expenses);
+  const spendFiltered = spendingOnly(filtered);
+  const allTotal = spend.reduce((s, e) => s + e.amount, 0);
+  const total = spendFiltered.reduce((s, e) => s + e.amount, 0);
   const settlements = computeSettlements(computeTotals(people, expenses));
   const outstanding = settlements.reduce((s, x) => s + x.amt, 0) / 100;
-  const range = dateRange(expenses);
+  const range = dateRange(spend);
+  const autoLocked = locked && !settlements.length && expenses.some(isPayment);
 
   // A rejected write usually means the page is stale (e.g. the trip was just locked): reload it.
   const write = async (fn) => {
@@ -192,6 +196,18 @@ export default function TripView({ api, onDeleted, initialNotice = null, onLoade
       await api.removeExpense(id);
       setData((d) => ({ ...d, expenses: d.expenses.filter((e) => e.id !== id) }));
       toast("Expense deleted.");
+    })),
+    // Admin only. The server locks the trip in the same transaction once everyone is settled.
+    markPaid: (s) => toastErrors(() => write(async () => {
+      const res = await api.markPaid(s.from, s.to, s.amt / 100);
+      setData((d) => ({ ...d, trip: res.trip, expenses: [...d.expenses, res.expense] }));
+      if (res.trip.is_locked) {
+        setAdding(false);
+        setEditing(null);
+        toast("All balances are settled. The trip is now locked.");
+      } else {
+        toast("Payment marked as paid.");
+      }
     })),
     rename: (name) => write(async () => {
       patch({ trip: await api.updateTrip({ name }) });
@@ -281,8 +297,8 @@ export default function TripView({ api, onDeleted, initialNotice = null, onLoade
   const name = (id) => people.find((p) => p.id === id)?.name ?? "";
   const visible = q ? filtered.filter((e) => e.description.toLowerCase().includes(q) || name(e.paidBy).toLowerCase().includes(q)) : filtered;
 
-  const totals = computeTotals(people, expenses);
-  const series = spendingSeries(expenses, 10);
+  const totals = computeTotals(people, spend);
+  const series = spendingSeries(spend, 10);
 
   const onTabKey = (ev) => {
     const i = tabs.findIndex((t) => t.id === activeTab);
@@ -305,7 +321,7 @@ export default function TripView({ api, onDeleted, initialNotice = null, onLoade
           <div className="trip-meta">
             <span><Icon name="calendar" size={14} /> {range || "No expenses yet"}</span>
             <span><Icon name="users" size={14} /> {people.length} {people.length === 1 ? "person" : "people"}</span>
-            <span><Icon name="receipt" size={14} /> {expenses.length} expense{expenses.length === 1 ? "" : "s"}</span>
+            <span><Icon name="receipt" size={14} /> {spend.length} expense{spend.length === 1 ? "" : "s"}</span>
             <span><Icon name="wallet" size={14} /> {money(allTotal)} total</span>
           </div>
         </div>
@@ -313,7 +329,7 @@ export default function TripView({ api, onDeleted, initialNotice = null, onLoade
           <button className="btn btn-secondary btn-icon" onClick={load} disabled={refreshing} aria-label="Refresh" title="Refresh">
             {refreshing ? <span className="spinner" /> : <Icon name="refresh" size={16} />}
           </button>
-          {expenses.length > 0 && <TripReportButton getTrip={reportData} label="Report (PDF)" />}
+          {spend.length > 0 && <TripReportButton getTrip={reportData} label="Report (PDF)" />}
           <button className="btn btn-secondary" onClick={exportTrip} disabled={exporting}>
             <Icon name="download" size={16} /> {exporting ? "Exporting…" : "Export trip"}
           </button>
@@ -349,7 +365,7 @@ export default function TripView({ api, onDeleted, initialNotice = null, onLoade
           <Icon name="lock" />
           <div className="alert-body">
             {isOwner ? (
-              <><strong>This trip is locked.</strong> Nobody, including you, can add, edit or delete anything until you unlock it. Viewing and export still work.</>
+              <><strong>{autoLocked ? "All settled. This trip was locked automatically." : "This trip is locked."}</strong> Nobody, including you, can add, edit or delete anything until you unlock it. Viewing and export still work.</>
             ) : (
               <><strong>Trip closed.</strong> This trip has been closed by the admin. You can view expenses but cannot make changes.</>
             )}
@@ -387,15 +403,18 @@ export default function TripView({ api, onDeleted, initialNotice = null, onLoade
               <div className="stat-grid">
                 <StatCard label={filterDate ? `Spent on ${prettyDate(filterDate)}` : "Total spent"} value={money(total)} icon="wallet" tone="primary"
                   sub={filterDate ? `${money(allTotal)} all time` : range || "No expenses yet"} />
-                <StatCard label="Expenses" value={filtered.length} icon="receipt" sub={filterDate ? `${expenses.length} all time` : "Recorded on this trip"} />
+                <StatCard label="Expenses" value={spendFiltered.length} icon="receipt" sub={filterDate ? `${spend.length} all time` : "Recorded on this trip"} />
                 <StatCard label="Per person (avg)" value={people.length ? money(allTotal / people.length) : "—"} icon="users" sub={`${people.length} participants`} />
                 <StatCard label="Outstanding" value={money(outstanding)} icon="scale" tone={outstanding ? "warning" : "success"}
                   sub={settlements.length ? `${settlements.length} payment${settlements.length === 1 ? "" : "s"} to settle` : "Everyone is settled"} />
               </div>
 
-              <Summary people={people} expenses={filtered} header={<DateFilter value={filterDate} onChange={setFilterDate} />} />
+              <Summary
+                people={people} expenses={filtered} header={<DateFilter value={filterDate} onChange={setFilterDate} />}
+                onMarkPaid={isOwner && !locked && !filterDate ? actions.markPaid : undefined}
+              />
 
-              {expenses.length > 0 && (
+              {spend.length > 0 && (
                 <div className="two-col">
                   <section className="card">
                     <div className="card-header"><div><h2>Spending over time</h2><p>Total expenses per {series.length && series[0].key.length === 7 ? "month" : "day"}.</p></div></div>
@@ -437,8 +456,14 @@ export default function TripView({ api, onDeleted, initialNotice = null, onLoade
               )}
               {visible.length > 0 && (
                 <div className="list-foot">
-                  <span>{visible.length} expense{visible.length === 1 ? "" : "s"}{filterDate ? ` on ${prettyDate(filterDate)}` : ""}</span>
-                  <span className="strong tabular">{money(visible.reduce((s, e) => s + e.amount, 0))}</span>
+                  <span>
+                    {(() => {
+                      const n = spendingOnly(visible).length;
+                      const p = visible.length - n;
+                      return `${n} expense${n === 1 ? "" : "s"}${p ? ` · ${p} payment${p === 1 ? "" : "s"}` : ""}${filterDate ? ` on ${prettyDate(filterDate)}` : ""}`;
+                    })()}
+                  </span>
+                  <span className="strong tabular">{money(spendingOnly(visible).reduce((s, e) => s + e.amount, 0))}</span>
                 </div>
               )}
             </section>

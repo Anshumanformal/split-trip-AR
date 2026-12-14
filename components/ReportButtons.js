@@ -49,7 +49,7 @@ export function CombinedReportButton({ trips, className = "btn btn-secondary" })
   const list = trips || [];
 
   const chosen = useMemo(() => list.filter((t) => picked.has(t.id)), [list, picked]);
-  const expenseCount = chosen.reduce((s, t) => s + t.expenses.length, 0);
+  const expenseCount = chosen.reduce((s, t) => s + t.spend.length, 0);
   const total = chosen.reduce((s, t) => s + t.total, 0);
 
   function show() {
@@ -94,7 +94,7 @@ export function CombinedReportButton({ trips, className = "btn btn-secondary" })
               <label key={t.id} className="check report-pick">
                 <input type="checkbox" checked={picked.has(t.id)} onChange={() => toggle(t.id)} />
                 <span className="truncate" style={{ flex: 1 }}>{t.name}{t.isLocked && <span className="muted xs"> · Locked</span>}</span>
-                <span className="muted small tabular">{t.expenses.length} exp · {money(t.total)}</span>
+                <span className="muted small tabular">{t.spend.length} exp · {money(t.total)}</span>
               </label>
             ))}
           </div>

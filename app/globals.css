@@ -559,6 +559,12 @@ select { appearance: none; padding-right: 2.25rem; cursor: pointer;
 .settle-people { display: flex; align-items: center; gap: var(--space-2); flex-wrap: wrap; min-width: 0; flex: 1; }
 .settle-people .icon { color: var(--text-3); }
 .settle-amt { font-weight: 700; font-variant-numeric: tabular-nums; white-space: nowrap; color: var(--text); }
+.settle-side { display: flex; align-items: center; gap: var(--space-3); flex-shrink: 0; }
+@media (max-width: 520px) {
+  .settle-item { flex-wrap: wrap; }
+  .settle-side { width: 100%; justify-content: space-between; }
+}
+.expense-payment .expense-title > .truncate { color: var(--text-2); }
 .settled-state { display: flex; align-items: center; gap: var(--space-3); padding: var(--space-4); border-radius: var(--radius-md); background: var(--success-soft); color: var(--success); border: 1px solid var(--success-border); font-weight: 500; }
 .two-col { display: grid; grid-template-columns: 1.3fr 1fr; gap: var(--space-4); align-items: start; }
 

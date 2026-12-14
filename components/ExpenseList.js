@@ -22,7 +22,10 @@ export default function ExpenseList({ people, expenses, canEdit, canDelete, show
   if (!sorted.length) return null;
 
   async function remove(e) {
-    const ok = await confirm({
+    const ok = e.kind === "settlement" ? await confirm({
+      title: "Undo payment?", tone: "danger", icon: "trash", confirmLabel: "Undo payment",
+      message: `The ${money(e.amount)} payment from ${name(e.paidBy)} to ${name(e.splitAmong[0])} will be removed and balances recalculated.`,
+    }) : await confirm({
       title: "Delete expense?", tone: "danger", icon: "trash", confirmLabel: "Delete expense",
       message: `“${e.description}” (${money(e.amount)}) will be permanently removed and balances will be recalculated.`,
     });
@@ -31,7 +34,26 @@ export default function ExpenseList({ people, expenses, canEdit, canDelete, show
 
   return (
     <ul className="expense-list">
-      {sorted.map((e) => (
+      {sorted.map((e) => e.kind === "settlement" ? (
+        <li key={e.id} className="expense expense-payment">
+          <DateTile iso={e.date} />
+          <div className="expense-main">
+            <div className="expense-title">
+              <span className="truncate">{name(e.paidBy)} paid {name(e.splitAmong[0])}</span>
+              <span className="badge badge-pos"><Icon name="checkCircle" size={11} /> Settlement</span>
+            </div>
+            <div className="expense-sub">Payback marked as paid by the admin. Not counted as spending.</div>
+          </div>
+          <div className="expense-side">
+            <span className="expense-amt">{money(e.amount)}</span>
+            {canDelete && (
+              <button className="icon-btn danger" title="Undo payment" aria-label={`Undo payment from ${name(e.paidBy)} to ${name(e.splitAmong[0])}`} onClick={() => remove(e)}>
+                <Icon name="trash" size={16} />
+              </button>
+            )}
+          </div>
+        </li>
+      ) : (
         <li key={e.id} className="expense">
           <DateTile iso={e.date} />
           <div className="expense-main">

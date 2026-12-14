@@ -1,12 +1,26 @@
-import { computeTotals, computeSettlements } from "@/lib/calc";
+import { useState } from "react";
+import { computeTotals, computeSettlements, isPayment, spendingOnly } from "@/lib/calc";
 import { money } from "@/lib/format";
 import Icon from "./ui/Icon";
 import { Avatar, EmptyState } from "./ui/Primitives";
 
 // Presentation only: balances and suggested transfers come straight from lib/calc.
-export default function Summary({ people, expenses, header }) {
+// Paid/Share show real spending; Net and Settle up also count recorded paybacks.
+// onMarkPaid (admin, open trip only) records a suggested payment as paid.
+export default function Summary({ people, expenses, header, onMarkPaid }) {
+  const spent = computeTotals(people, spendingOnly(expenses));
   const totals = computeTotals(people, expenses);
   const settlements = computeSettlements(totals);
+  const paidBack = expenses.filter(isPayment).reduce((s, e) => s + e.amount, 0);
+  const [busy, setBusy] = useState(null);
+  async function markPaid(s, key) {
+    setBusy(key);
+    try {
+      await onMarkPaid(s);
+    } finally {
+      setBusy(null);
+    }
+  }
   const name = (id) => people.find((p) => p.id === id)?.name ?? "(removed)";
   const outstanding = settlements.reduce((s, x) => s + x.amt, 0);
 
@@ -20,7 +34,7 @@ export default function Summary({ people, expenses, header }) {
         <div className="list-head">
           <div>
             <h2 id="balances-title">Balances</h2>
-            <p className="muted small">What each person paid versus their share.</p>
+            <p className="muted small">What each person paid versus their share{paidBack ? `; net includes ${money(paidBack)} already paid back` : ""}.</p>
           </div>
           {header}
         </div>
@@ -32,8 +46,8 @@ export default function Summary({ people, expenses, header }) {
             <span role="columnheader" className="balance-cell">Net</span>
           </div>
           {people.map((p) => {
-            const t = totals[p.id];
-            const bal = t.paid - t.share;
+            const t = spent[p.id];
+            const bal = totals[p.id].paid - totals[p.id].share;
             return (
               <div className="balance-row" role="row" key={p.id}>
                 <span className="balance-person" role="cell"><Avatar name={p.name} /> <span className="truncate">{p.name}</span></span>
@@ -60,16 +74,29 @@ export default function Summary({ people, expenses, header }) {
         </div>
         {settlements.length ? (
           <ul className="settle-list">
-            {settlements.map((s, i) => (
-              <li key={i} className="settle-item">
-                <div className="settle-people">
-                  <Avatar name={name(s.from)} size="sm" /><strong className="strong">{name(s.from)}</strong>
-                  <span className="muted small">pays</span>
-                  <Avatar name={name(s.to)} size="sm" /><strong className="strong">{name(s.to)}</strong>
-                </div>
-                <span className="settle-amt">{money(s.amt / 100)}</span>
-              </li>
-            ))}
+            {settlements.map((s) => {
+              const key = `${s.from}-${s.to}-${s.amt}`;
+              return (
+                <li key={key} className="settle-item">
+                  <div className="settle-people">
+                    <Avatar name={name(s.from)} size="sm" /><strong className="strong">{name(s.from)}</strong>
+                    <span className="muted small">pays</span>
+                    <Avatar name={name(s.to)} size="sm" /><strong className="strong">{name(s.to)}</strong>
+                  </div>
+                  <span className="settle-side">
+                    <span className="settle-amt">{money(s.amt / 100)}</span>
+                    {onMarkPaid && (
+                      <button
+                        type="button" className="btn btn-secondary btn-sm" disabled={busy !== null} onClick={() => markPaid(s, key)}
+                        aria-label={`Mark ${name(s.from)}'s payment of ${money(s.amt / 100)} to ${name(s.to)} as paid`}
+                      >
+                        {busy === key ? <span className="spinner" /> : <Icon name="checkCircle" size={14} />} Mark as paid
+                      </button>
+                    )}
+                  </span>
+                </li>
+              );
+            })}
           </ul>
         ) : (
           <div className="settled-state"><Icon name="checkCircle" /> Everyone is settled up.</div>

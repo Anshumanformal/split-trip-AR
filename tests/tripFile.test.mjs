@@ -115,3 +115,19 @@ test("rejects files over the size limits", () => {
 test("builds a safe file name", () => {
   assert.equal(tripFileName("Goa / Trip 2026!", new Date("2026-12-14T00:00:00Z")), "splittripar-goa-trip-2026-2026-12-14.json");
 });
+
+test("payments round-trip with their kind and aren't counted in the preview total", () => {
+  const t = sampleTrip();
+  const before = parseTripFile(JSON.stringify(buildTripExport(t))).preview;
+  t.expenses.push({ id: "pay", description: "Settlement payment", amount: 25, paidBy: B, date: "2026-12-11", splitAmong: [A], shares: null, addedVia: "owner", kind: "settlement", createdAt: Date.now() });
+  const file = buildTripExport(t);
+  assert.equal(file.expenses.at(-1).kind, "settlement");
+  assert.equal(file.expenses.filter((e) => e.kind).length, 1);
+  const { preview } = parseTripFile(JSON.stringify(file));
+  assert.equal(preview.total, before.total);
+  assert.equal(preview.expenseCount, before.expenseCount);
+  file.expenses.at(-1).split.among = [file.expenses.at(-1).paidBy];
+  assert.throws(() => parseTripFile(JSON.stringify(file)), /one person to one other/);
+  file.expenses.at(-1).kind = "refund";
+  assert.throws(() => parseTripFile(JSON.stringify(file)), /invalid "kind"/);
+});
