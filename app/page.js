@@ -22,7 +22,7 @@ export default function Home() {
   const holding = recovering || recoveryLink;
 
   useEffect(() => {
-    if (session && !holding) router.replace("/dashboard/");
+    if (session && !holding) router.replace("/trips/");
   }, [session, holding, router]);
 
   if (!isConfigured) return <div className="page"><ConfigMissing /></div>;

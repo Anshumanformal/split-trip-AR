@@ -22,7 +22,6 @@ export const useBreadcrumbs = (crumbs) => {
 };
 
 const NAV = [
-  { href: "/dashboard/", label: "Dashboard", icon: "home", match: (p) => p.startsWith("/dashboard") },
   { href: "/trips/", label: "My Trips", icon: "map", match: (p) => p.startsWith("/trips") || p.startsWith("/trip/") },
 ];
 const SIDEBAR_KEY = "splittrip-sidebar";
@@ -123,7 +122,7 @@ export default function AppShell({ children }) {
         {drawer && <div className="sidebar-scrim" onClick={() => setDrawer(false)} />}
         <aside className={`sidebar ${collapsed ? "collapsed" : ""} ${drawer ? "open" : ""}`} aria-label="Main navigation">
           <div className="sidebar-head">
-            <Link href="/dashboard/" aria-label="SplitTripAR dashboard"><Brand /></Link>
+            <Link href="/trips/" aria-label="SplitTripAR, my trips"><Brand /></Link>
             <button className="icon-btn collapse-toggle" onClick={toggleCollapsed} aria-label={collapsed ? "Expand sidebar" : "Collapse sidebar"} title={collapsed ? "Expand sidebar" : "Collapse sidebar"}>
               <Icon name="sidebar" />
             </button>

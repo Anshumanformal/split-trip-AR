@@ -7,6 +7,7 @@ import { useTrips } from "@/lib/useTrips";
 import { useBreadcrumbs } from "@/components/AppShell";
 import ImportTrip from "@/components/ImportTrip";
 import NewTripButton from "@/components/NewTripButton";
+import { CombinedReportButton } from "@/components/ReportButtons";
 import TripCard from "@/components/TripCard";
 import Icon from "@/components/ui/Icon";
 import { Alert, EmptyState, Skeleton } from "@/components/ui/Primitives";
@@ -48,6 +49,7 @@ export default function Trips() {
           <p className="subtitle">Every trip you own. Search, filter and open one to manage it.</p>
         </div>
         <div className="page-actions">
+          <CombinedReportButton trips={trips} />
           <ImportTrip existingNames={(trips || []).map((t) => t.name)} onImported={(id) => router.push(`/trip/?id=${id}&imported=1`)} />
           <NewTripButton />
         </div>

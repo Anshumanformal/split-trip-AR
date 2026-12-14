@@ -13,7 +13,7 @@ A simple Next.js app for splitting trip expenses.
 
 Built with Next.js (static export), plain CSS, and Supabase (Postgres + Auth).
 
-- **Export trip** (on the trip page) downloads a portable `.json` file. **Import trip** (dashboard) previews it and creates a brand-new trip in your account — nothing existing is changed.
+- **Export trip** (on the trip page) downloads a portable `.json` file. **Import trip** (My Trips) previews it and creates a brand-new trip in your account — nothing existing is changed.
 
 ## UI
 
@@ -21,10 +21,13 @@ Built with Next.js (static export), plain CSS, and Supabase (Postgres + Auth).
 - **Reusable primitives** in `components/ui/`: icons, modal, confirm dialog, toasts, dropdown menu, theme provider, badges, stat cards, empty states and skeletons.
 - **App shell** (`components/AppShell.js`): a collapsible sidebar (a drawer on mobile), a top bar with breadcrumbs, theme switcher and account menu. Share-link pages use a minimal public header.
 - **Pages:**
-  - **Dashboard:** totals, spending trend, spend by trip, recent trips and recent activity.
-  - **My Trips:** search, a status filter and sorting.
-  - **Trip:** tabs for Overview, Expenses, Participants, Sharing and Settings.
+  - **My Trips** (home after sign-in): search, a status filter and sorting. There is no app-wide dashboard.
+  - **Trip:** tabs for Dashboard (that trip's analytics), Expenses, Participants, Sharing and Settings.
   - **Profile & Settings:** account details, an optional **username** (shown instead of your email) and **mobile number**, theme and sign out. Both are saved in your Supabase account's metadata, so no database change is needed, and they are never exposed through trip links.
+- **Reports (PDF):**
+  - **Report (PDF)** on a trip downloads that trip's report: totals, insights, spending over time, balances, settle-up and every expense. Anyone who can view the trip can download it, including Readonly links and locked trips.
+  - **Combined report** on My Trips is the only cross-trip analytics, made on demand. Pick the trips to include, then download a PDF with totals, insights, a trip comparison, spending over time, people across trips (matched by name), the largest expenses and per-trip balances with settle-up.
+  - PDFs are built in the browser with `jspdf` (`lib/report.js` builds the data and `lib/reportPdf.js` draws it). Amounts are shown as "Rs" because the built-in PDF font has no ₹ sign.
 - **Theme:** Light, Dark or System, remembered per device. Animations respect reduced-motion settings.
 - Not shown because the data model doesn't have them: trip destinations or dates (the expense date range is shown instead), categories, archived trips and notifications.
 

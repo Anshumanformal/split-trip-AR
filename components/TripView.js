@@ -6,6 +6,7 @@ import People from "./People";
 import Summary from "./Summary";
 import ExpenseList from "./ExpenseList";
 import SharePanel from "./SharePanel";
+import { TripReportButton } from "./ReportButtons";
 import { BarChart, HBarList, spendingSeries } from "./Charts";
 import Icon from "./ui/Icon";
 import Menu from "./ui/Menu";
@@ -244,6 +245,13 @@ export default function TripView({ api, onDeleted, initialNotice = null, onLoade
     }
   }
 
+  // Report uses the latest saved data, like export does.
+  async function reportData() {
+    const fresh = await api.load();
+    setData(fresh);
+    return { id: fresh.trip.id, name: fresh.trip.name, isLocked: Boolean(fresh.trip.is_locked), people: fresh.people, expenses: fresh.expenses };
+  }
+
   async function remove() {
     const ok = await confirm({
       title: `Delete “${trip.name}”?`, tone: "danger", icon: "trash", confirmLabel: "Delete trip",
@@ -259,7 +267,7 @@ export default function TripView({ api, onDeleted, initialNotice = null, onLoade
   }
 
   const tabs = [
-    { id: "overview", label: "Overview", icon: "pieChart" },
+    { id: "overview", label: "Dashboard", icon: "pieChart" },
     { id: "expenses", label: "Expenses", icon: "receipt", count: expenses.length },
     { id: "people", label: "Participants", icon: "users", count: people.length },
     ...(isOwner ? [
@@ -305,6 +313,7 @@ export default function TripView({ api, onDeleted, initialNotice = null, onLoade
           <button className="btn btn-secondary btn-icon" onClick={load} disabled={refreshing} aria-label="Refresh" title="Refresh">
             {refreshing ? <span className="spinner" /> : <Icon name="refresh" size={16} />}
           </button>
+          {expenses.length > 0 && <TripReportButton getTrip={reportData} label="Report (PDF)" />}
           <button className="btn btn-secondary" onClick={exportTrip} disabled={exporting}>
             <Icon name="download" size={16} /> {exporting ? "Exporting…" : "Export trip"}
           </button>
