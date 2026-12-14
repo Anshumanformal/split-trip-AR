@@ -14,7 +14,8 @@ function DateTile({ iso }) {
   );
 }
 
-export default function ExpenseList({ people, expenses, canEdit, canDelete, showSource, onEdit, onRemove }) {
+// canUnmark (admin): a recorded payment can be unmarked even on a locked trip; that reopens the trip.
+export default function ExpenseList({ people, expenses, canEdit, canDelete, canUnmark, tripLocked, showSource, onEdit, onRemove }) {
   const confirm = useConfirm();
   const name = (id) => people.find((p) => p.id === id)?.name ?? "(removed)";
   const sorted = [...expenses].sort((a, b) => b.date.localeCompare(a.date) || b.createdAt - a.createdAt);
@@ -23,8 +24,9 @@ export default function ExpenseList({ people, expenses, canEdit, canDelete, show
 
   async function remove(e) {
     const ok = e.kind === "settlement" ? await confirm({
-      title: "Undo payment?", tone: "danger", icon: "trash", confirmLabel: "Undo payment",
-      message: `The ${money(e.amount)} payment from ${name(e.paidBy)} to ${name(e.splitAmong[0])} will be removed and balances recalculated.`,
+      title: "Unmark this payment?", tone: "warning", icon: "refresh", confirmLabel: "Unmark payment",
+      message: `The ${money(e.amount)} payment from ${name(e.paidBy)} to ${name(e.splitAmong[0])} will be removed and balances recalculated.` +
+        (tripLocked ? "\n\nThe trip is no longer fully settled, so it will be unlocked." : ""),
     }) : await confirm({
       title: "Delete expense?", tone: "danger", icon: "trash", confirmLabel: "Delete expense",
       message: `“${e.description}” (${money(e.amount)}) will be permanently removed and balances will be recalculated.`,
@@ -46,9 +48,9 @@ export default function ExpenseList({ people, expenses, canEdit, canDelete, show
           </div>
           <div className="expense-side">
             <span className="expense-amt">{money(e.amount)}</span>
-            {canDelete && (
-              <button className="icon-btn danger" title="Undo payment" aria-label={`Undo payment from ${name(e.paidBy)} to ${name(e.splitAmong[0])}`} onClick={() => remove(e)}>
-                <Icon name="trash" size={16} />
+            {canUnmark && (
+              <button className="btn btn-ghost btn-sm" title="Unmark payment" aria-label={`Unmark payment from ${name(e.paidBy)} to ${name(e.splitAmong[0])}`} onClick={() => remove(e)}>
+                <Icon name="refresh" size={14} /> Unmark
               </button>
             )}
           </div>

@@ -7,20 +7,24 @@ import { Avatar, EmptyState } from "./ui/Primitives";
 // Presentation only: balances and suggested transfers come straight from lib/calc.
 // Paid/Share show real spending; Net and Settle up also count recorded paybacks.
 // onMarkPaid (admin, open trip only) records a suggested payment as paid.
-export default function Summary({ people, expenses, header, onMarkPaid }) {
+// onUnmarkPaid (admin) removes a recorded payment, e.g. one marked by mistake.
+export default function Summary({ people, expenses, header, onMarkPaid, onUnmarkPaid }) {
   const spent = computeTotals(people, spendingOnly(expenses));
   const totals = computeTotals(people, expenses);
   const settlements = computeSettlements(totals);
-  const paidBack = expenses.filter(isPayment).reduce((s, e) => s + e.amount, 0);
-  const [busy, setBusy] = useState(null);
-  async function markPaid(s, key) {
+  const payments = expenses.filter(isPayment).sort((a, b) => b.createdAt - a.createdAt);
+  const paidBack = payments.reduce((s, e) => s + e.amount, 0);
+  const [busy, setBusy] = useState(null); // one action at a time, so a double click can't record twice
+  async function run(key, fn) {
+    if (busy !== null) return;
     setBusy(key);
     try {
-      await onMarkPaid(s);
+      await fn();
     } finally {
       setBusy(null);
     }
   }
+  const markPaid = (s, key) => run(key, () => onMarkPaid(s));
   const name = (id) => people.find((p) => p.id === id)?.name ?? "(removed)";
   const outstanding = settlements.reduce((s, x) => s + x.amt, 0);
 
@@ -100,6 +104,27 @@ export default function Summary({ people, expenses, header, onMarkPaid }) {
           </ul>
         ) : (
           <div className="settled-state"><Icon name="checkCircle" /> Everyone is settled up.</div>
+        )}
+        {onUnmarkPaid && payments.length > 0 && (
+          <div className="paid-list">
+            <div className="eyebrow">Marked as paid</div>
+            <ul>
+              {payments.map((e) => (
+                <li key={e.id} className="paid-item">
+                  <span className="truncate"><strong className="strong">{name(e.paidBy)}</strong> <span className="muted">paid</span> <strong className="strong">{name(e.splitAmong[0])}</strong></span>
+                  <span className="settle-side">
+                    <span className="settle-amt">{money(e.amount)}</span>
+                    <button
+                      type="button" className="btn btn-ghost btn-sm" disabled={busy !== null} onClick={() => run(e.id, () => onUnmarkPaid(e))}
+                      aria-label={`Unmark ${name(e.paidBy)}'s payment of ${money(e.amount)} to ${name(e.splitAmong[0])}`}
+                    >
+                      {busy === e.id ? <span className="spinner" /> : <Icon name="refresh" size={14} />} Unmark
+                    </button>
+                  </span>
+                </li>
+              ))}
+            </ul>
+          </div>
         )}
       </section>
     </div>

@@ -1,13 +1,14 @@
 "use client";
 
-import { useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { money, todayISO, toCents } from "@/lib/format";
 import Icon from "./ui/Icon";
 import { Avatar, EmptyState, Field } from "./ui/Primitives";
 
 // `initial` (an existing expense) switches the form to edit mode: fields are pre-filled.
 // Splitting rules are unchanged: equal split among selected people, or exact amounts that add up.
-export default function ExpenseForm({ people, onSubmit, initial = null, onCancel }) {
+// onDirtyChange(bool) reports unsaved changes, so closing the form by mistake can ask first.
+export default function ExpenseForm({ people, onSubmit, initial = null, onCancel, onDirtyChange }) {
   const editing = Boolean(initial);
   const [description, setDescription] = useState(initial?.description ?? "");
   const [amount, setAmount] = useState(initial ? initial.amount.toFixed(2) : "");
@@ -22,6 +23,12 @@ export default function ExpenseForm({ people, onSubmit, initial = null, onCancel
   );
   const [errors, setErrors] = useState({});
   const [busy, setBusy] = useState(false);
+  const submitting = useRef(false); // blocks a double click before the button re-renders as disabled
+
+  const snapshot = JSON.stringify([description, amount, paidBy, date, mode, [...excluded].sort(), shares]);
+  const pristine = useRef(snapshot);
+  const dirty = snapshot !== pristine.current;
+  useEffect(() => { onDirtyChange?.(dirty); }, [dirty, onDirtyChange]);
 
   if (!people.length) {
     return <EmptyState icon="users" title="Add people first">Add everyone on the trip, then you can record expenses.</EmptyState>;
@@ -71,7 +78,8 @@ export default function ExpenseForm({ people, onSubmit, initial = null, onCancel
       splitAmong = Object.keys(shareMap);
     }
 
-    if (busy) return;
+    if (submitting.current) return;
+    submitting.current = true;
     setBusy(true);
     try {
       await onSubmit({ description: desc, amount: totalCents / 100, paidBy: payer, date, splitAmong, shares: shareMap });
@@ -83,6 +91,7 @@ export default function ExpenseForm({ people, onSubmit, initial = null, onCancel
     } catch (e) {
       setErrors({ form: e.message });
     } finally {
+      submitting.current = false;
       setBusy(false);
     }
   }

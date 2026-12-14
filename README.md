@@ -9,7 +9,8 @@ A simple Next.js app for splitting trip expenses.
 - Expenses can be split **equally** (among selected people) or by **exact amounts**.
 - See per person: **paid, share, and net (gets back / owes)** — for all time, **today**, or any date — plus suggested **settle-up** payments.
 - Owner can **edit expenses** (amount, description, date, payer, split), rename/delete trips and delete expenses/people.
-- **Mark as paid** (owner): each suggested settle-up payment has a **Mark as paid** button. It records the payback (shown as a *Settlement* in the expense list, not counted as spending) and recalculates balances. When the last balance is paid, the trip **locks automatically** (in the same database transaction). Delete a settlement entry to undo it (unlock first if the trip is locked).
+- **Mark as paid** (owner): each suggested settle-up payment has a **Mark as paid** button. It records the payback (shown as a *Settlement* in the expense list, not counted as spending) and recalculates balances. When the last balance is paid, the trip **locks automatically** (in the same database transaction). Clicked by mistake? Use **Undo** in the toast, or **Unmark** (under *Settle up* → *Marked as paid*, or on the settlement row). Unmarking removes the payment and reopens the trip if it had auto-locked, in one transaction.
+- **Mistake-proof clicks:** most actions show an **Undo** button in the toast for 10 seconds (hover to keep it open): add/edit/delete expense, add/remove person, rename, lock/unlock, mark/unmark paid, and create/change/revoke share links (a revoked link can be restored within 5 minutes). The browser **Back** button closes the open dialog instead of leaving the page. Closing an expense form with unsaved changes asks *Discard changes?*. Buttons ignore double-clicks. Deleting a trip requires typing its name and can't be undone, so export it first.
 - **Lock trip** (owner): once everything is settled, lock the trip to make it read-only for everyone — including the owner and Editable links. Viewing, balances and export keep working. **Unlock** restores each link's own permission.
 
 Built with Next.js (static export), plain CSS, and Supabase (Postgres + Auth).
@@ -81,7 +82,7 @@ People are referenced by file-local keys (`p1`, `p2`…); no database IDs, user 
 
 ## Notes
 
-- **After updating the app, re-run `supabase/schema.sql`** in the SQL Editor (safe to re-run). It adds trip locking, share links, trip import and mark-as-paid settlements. Links created before share links existed become **Editable** links (what they were), so they keep working; links that were turned off become revoked.
+- **After updating the app, re-run `supabase/schema.sql`** in the SQL Editor (safe to re-run). It adds trip locking, share links, trip import and mark-as-paid settlements, unmark-paid and link restore for Undo. Links created before share links existed become **Editable** links (what they were), so they keep working; links that were turned off become revoked.
 - Locks, link permissions and ownership are enforced in the database, not just hidden in the UI.
 
 - The publishable key is meant to be public; data is protected by Row Level Security. Link users can only use the trip they have the token for, via validated database functions (Editable links can add and edit, never delete).

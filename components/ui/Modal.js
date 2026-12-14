@@ -3,9 +3,53 @@
 import { useEffect, useId, useRef } from "react";
 import Icon from "./Icon";
 
+// Open modals, topmost last. Only the topmost one reacts to Escape, Tab and the Back button.
+const stack = [];
+
+// Browser Back closes the topmost modal instead of leaving the page. Each open modal owns
+// one history entry (same URL); closing it any other way removes that entry again.
+const entries = [];
+let pendingBacks = 0;
+let skipPops = 0;
+let flushTimer;
+let listening = false;
+
+function pushEntry(id) {
+  const state = { ...window.history.state, __modal: id };
+  // An entry about to be removed is reused, so a modal that opens right after another closes stays in sync.
+  if (pendingBacks) { pendingBacks--; window.history.replaceState(state, ""); } else window.history.pushState(state, "");
+  entries.push(id);
+}
+
+function dropEntry(id) {
+  const i = entries.lastIndexOf(id);
+  if (i < 0) return;
+  entries.splice(i, 1);
+  if (i !== entries.length) return; // not the newest entry: leave it, it's harmless
+  pendingBacks++;
+  clearTimeout(flushTimer);
+  flushTimer = setTimeout(() => {
+    const n = pendingBacks;
+    pendingBacks = 0;
+    if (!n || window.history.state?.__modal == null) return; // the page has navigated meanwhile
+    skipPops++;
+    window.history.go(-n);
+  }, 0);
+}
+
+function onPopState() {
+  if (skipPops) { skipPops--; return; }
+  const id = entries.pop();
+  const top = stack[stack.length - 1];
+  if (!id || !top) return;
+  // Keep an entry for the modal until it actually closes: a close guard (e.g. "Discard changes?") may keep it open.
+  pushEntry(top.id);
+  top.close();
+}
+
 const FOCUSABLE = 'a[href],button:not([disabled]),input:not([disabled]),select:not([disabled]),textarea:not([disabled]),[tabindex]:not([tabindex="-1"])';
 
-// Accessible modal: Escape / backdrop closes, focus moves in and is trapped, and returns on close.
+// Accessible modal: Escape / backdrop / browser Back closes, focus moves in and is trapped, and returns on close.
 export default function Modal({ open = true, title, description, onClose, size, children, icon, iconTone }) {
   const ref = useRef(null);
   const titleId = useId();
@@ -15,11 +59,17 @@ export default function Modal({ open = true, title, description, onClose, size, 
 
   useEffect(() => {
     if (!open) return;
+    const self = { id: titleId, close: () => closeRef.current?.() };
+    stack.push(self);
+    if (!listening) { window.addEventListener("popstate", onPopState); listening = true; }
+    pushEntry(self.id);
+    const isTop = () => stack[stack.length - 1] === self;
     const prev = document.activeElement;
     const node = ref.current;
     const first = node?.querySelector("[data-autofocus]") || node?.querySelector(FOCUSABLE);
     first?.focus();
     const onKey = (ev) => {
+      if (!isTop()) return;
       if (ev.key === "Escape") { ev.stopPropagation(); closeRef.current?.(); }
       if (ev.key !== "Tab" || !node) return;
       const items = [...node.querySelectorAll(FOCUSABLE)];
@@ -32,6 +82,8 @@ export default function Modal({ open = true, title, description, onClose, size, 
     const overflow = document.body.style.overflow;
     document.body.style.overflow = "hidden";
     return () => {
+      stack.splice(stack.indexOf(self), 1);
+      dropEntry(self.id);
       document.removeEventListener("keydown", onKey);
       document.body.style.overflow = overflow;
       prev?.focus?.();

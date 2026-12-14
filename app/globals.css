@@ -436,6 +436,17 @@ select { appearance: none; padding-right: 2.25rem; cursor: pointer;
 [data-theme="dark"] .toast-ok .icon { color: var(--success); }
 [data-theme="dark"] .toast { background: var(--surface-3); color: var(--text); border: 1px solid var(--border-strong); }
 .toast .grow { min-width: 0; }
+.paid-list { margin-top: var(--space-5); padding-top: var(--space-4); border-top: 1px solid var(--border); }
+.paid-list ul { list-style: none; margin: var(--space-2) 0 0; padding: 0; display: flex; flex-direction: column; gap: var(--space-1); }
+.paid-item { display: flex; align-items: center; justify-content: space-between; gap: var(--space-3); min-height: 36px; font-size: var(--text-sm); }
+.toast-action {
+  flex: none; border: 0; background: transparent; color: #a4bcfd; font: inherit; font-weight: 600;
+  padding: var(--space-1) var(--space-2); border-radius: var(--radius-sm); cursor: pointer;
+}
+.toast-action:hover { background: rgb(255 255 255 / 0.12); }
+.toast-action:focus-visible { outline: 2px solid currentColor; outline-offset: 1px; }
+[data-theme="dark"] .toast-action { color: var(--primary); }
+[data-theme="dark"] .toast-action:hover { background: var(--surface-2); }
 
 /* Empty states & loading */
 .empty-state { text-align: center; padding: var(--space-10) var(--space-6); display: flex; flex-direction: column; align-items: center; gap: var(--space-2); }
@@ -562,7 +573,7 @@ select { appearance: none; padding-right: 2.25rem; cursor: pointer;
 .settle-side { display: flex; align-items: center; gap: var(--space-3); flex-shrink: 0; }
 @media (max-width: 520px) {
   .settle-item { flex-wrap: wrap; }
-  .settle-side { width: 100%; justify-content: space-between; }
+  .settle-item .settle-side { width: 100%; justify-content: space-between; }
 }
 .expense-payment .expense-title > .truncate { color: var(--text-2); }
 .settled-state { display: flex; align-items: center; gap: var(--space-3); padding: var(--space-4); border-radius: var(--radius-md); background: var(--success-soft); color: var(--success); border: 1px solid var(--success-border); font-weight: 500; }

@@ -74,7 +74,8 @@ begin
     raise exception 'The payer is not part of this trip';
   end if;
 
-  new.split_among := array(select distinct x from unnest(new.split_among) x);
+  -- Drop duplicates but keep the order: it decides who gets leftover paise in an equal split.
+  new.split_among := array(select x from unnest(new.split_among) with ordinality u(x, o) group by x order by min(o));
   if cardinality(new.split_among) = 0 then
     raise exception 'Select at least one person to split with';
   end if;
@@ -200,6 +201,10 @@ begin
     raise exception 'Only a link''s permission can be changed';
   end if;
   if old.revoked_at is not null then
+    -- Undo: the owner can restore a link within 5 minutes of revoking it (same permission).
+    if new.revoked_at is null and new.permission = old.permission and old.revoked_at > now() - interval '5 minutes' then
+      return new;
+    end if;
     raise exception 'This link has been revoked. Create a new link instead.';
   end if;
   if new.revoked_at is not null then
@@ -437,8 +442,40 @@ begin
 end;
 $$;
 
-revoke all on function public.trip_balances(uuid), public.trip_mark_paid(uuid, uuid, uuid, numeric) from public, anon;
-grant execute on function public.trip_balances(uuid), public.trip_mark_paid(uuid, uuid, uuid, numeric) to authenticated;
+-- Undoes a recorded payment. A trip that isn't settled any more can't stay closed, so a
+-- locked trip is reopened in the same transaction (its lock history is kept).
+create or replace function public.trip_unmark_paid(p_expense uuid)
+returns json language plpgsql security invoker set search_path = public as $$
+declare
+  v_trip uuid;
+  v_locked boolean;
+  t trips;
+begin
+  select e.trip_id into v_trip from expenses e
+  join trips tr on tr.id = e.trip_id and tr.owner_id = auth.uid()
+  where e.id = p_expense and e.kind = 'settlement';
+  if v_trip is null then
+    raise exception 'This payment no longer exists or only the trip admin can undo it';
+  end if;
+  select is_locked into v_locked from trips where id = v_trip for update;
+  if v_locked then
+    update trips set is_locked = false where id = v_trip;
+  end if;
+  delete from expenses where id = p_expense and kind = 'settlement';
+  if not found then
+    raise exception 'This payment was already undone. Refresh to see the latest.';
+  end if;
+  select * into t from trips where id = v_trip;
+  return json_build_object(
+    'reopened', v_locked,
+    'trip', json_build_object('id', t.id, 'name', t.name, 'is_locked', t.is_locked, 'locked_at', t.locked_at));
+end;
+$$;
+
+revoke all on function public.trip_balances(uuid), public.trip_mark_paid(uuid, uuid, uuid, numeric),
+  public.trip_unmark_paid(uuid) from public, anon;
+grant execute on function public.trip_balances(uuid), public.trip_mark_paid(uuid, uuid, uuid, numeric),
+  public.trip_unmark_paid(uuid) to authenticated;
 
 -- ======================= Trip import (signed-in users) =======================
 -- Imports a trip file (format "splittripar-trip", schemaVersion 1) as a brand-new

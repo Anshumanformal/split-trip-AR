@@ -1,6 +1,6 @@
 "use client";
 
-import { useState } from "react";
+import { useRef, useState } from "react";
 import { shareUrl } from "@/lib/supabase";
 import Icon from "./ui/Icon";
 import { useConfirm } from "./ui/Confirm";
@@ -63,11 +63,18 @@ export default function SharePanel({ trip, links, api, onChange }) {
   const [permission, setPermission] = useState("readonly"); // safest default
   const [busy, setBusy] = useState(false);
 
-  async function run(fn, ok) {
+  // links can change between an action and its Undo, so undo callbacks read the latest list.
+  const linksRef = useRef(links);
+  linksRef.current = links;
+
+  // undo: optional { run, done } shown as an Undo button on the success toast.
+  async function run(fn, ok, undo) {
+    if (busy) return;
     setBusy(true);
     try {
-      await fn();
-      if (ok) toast(ok);
+      const result = await fn();
+      const u = typeof undo === "function" ? undo(result) : undo;
+      if (ok) toast(ok, "ok", u ? { action: { label: "Undo", onClick: () => run(u.run, u.done) } } : {});
     } catch (e) {
       toast(e.message, "error");
     } finally {
@@ -75,7 +82,17 @@ export default function SharePanel({ trip, links, api, onChange }) {
     }
   }
 
-  const create = () => run(async () => onChange([...links, await api.createLink(permission)]), `${LABEL[permission]} link created.`);
+  const create = () => run(async () => {
+    const link = await api.createLink(permission);
+    onChange([...links, link]);
+    return link;
+  }, `${LABEL[permission]} link created.`, (link) => ({
+    done: "Link removed.",
+    run: async () => {
+      await api.revokeLink(link.id);
+      onChange(linksRef.current.filter((l) => l.id !== link.id));
+    },
+  }));
 
   const changePermission = async (link, next) => {
     if (next === link.permission) return;
@@ -86,22 +103,29 @@ export default function SharePanel({ trip, links, api, onChange }) {
       });
       if (!ok) return;
     }
-    run(async () => {
-      const updated = await api.setLinkPermission(link.id, next);
-      onChange(links.map((l) => (l.id === link.id ? updated : l)));
-    }, `Link is now ${LABEL[next]}.`);
+    const set = (perm) => async () => {
+      const updated = await api.setLinkPermission(link.id, perm);
+      onChange(linksRef.current.map((l) => (l.id === link.id ? updated : l)));
+    };
+    run(set(next), `Link is now ${LABEL[next]}.`, { run: set(link.permission), done: `Link is ${LABEL[link.permission]} again.` });
   };
 
   const revoke = async (link) => {
     const ok = await confirm({
       title: `Revoke this ${LABEL[link.permission]} link?`, tone: "danger", icon: "link", confirmLabel: "Revoke link",
-      message: "It will stop working immediately for everyone who has it. This can't be undone, but you can create a new link.",
+      message: "It will stop working immediately for everyone who has it. You can undo this for a few minutes; after that, create a new link instead.",
     });
     if (!ok) return;
     run(async () => {
       await api.revokeLink(link.id);
       onChange(links.filter((l) => l.id !== link.id));
-    }, "Link revoked.");
+    }, "Link revoked.", {
+      done: "Link restored. It works again.",
+      run: async () => {
+        const back = await api.restoreLink(link.id);
+        onChange([...linksRef.current, back].sort((a, b) => a.created_at.localeCompare(b.created_at)));
+      },
+    });
   };
 
   return (

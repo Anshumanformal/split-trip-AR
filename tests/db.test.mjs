@@ -326,7 +326,7 @@ test("lock: unlocking restores each link's own permission", { skip }, async () =
   ok(await alice.from("trips").update({ name: "Manali Trip 2026" }).eq("id", lf.tripId));
 });
 
-test("links: changing permission takes effect immediately; revoked links stop working for good", { skip }, async () => {
+test("links: changing permission takes effect immediately; revoked links stop working (undo window aside)", { skip }, async () => {
   ok(await alice.from("share_links").update({ permission: "readonly" }).eq("id", lf.editable.id));
   assert.match(await errOf(addViaLink(lf.editable.token, lf)), READONLY);
   ok(await alice.from("share_links").update({ permission: "editable" }).eq("id", lf.editable.id));
@@ -335,7 +335,16 @@ test("links: changing permission takes effect immediately; revoked links stop wo
   ok(await alice.from("share_links").update({ revoked_at: new Date().toISOString() }).eq("id", lf.editable.id));
   assert.match(await errOf(anon.rpc("trip_by_token", { p_token: lf.editable.token })), /invalid or has been revoked/);
   assert.match(await errOf(addViaLink(lf.editable.token, lf)), /invalid or has been revoked/);
-  assert.match(await errOf(alice.from("share_links").update({ revoked_at: null }).eq("id", lf.editable.id)), /revoked/);
+  // Undo of a revoke: the owner can restore it shortly after, with the same permission only.
+  assert.match(await errOf(alice.from("share_links").update({ revoked_at: null, permission: "readonly" }).eq("id", lf.editable.id)), /revoked/);
+  assert.match(await errOf(alice.from("share_links").update({ permission: "readonly" }).eq("id", lf.editable.id)), /revoked/);
+  assert.equal(ok(await bob.from("share_links").update({ revoked_at: null }).eq("id", lf.editable.id).select("id")).length, 0);
+  assert.match(await errOf(anon.from("share_links").update({ revoked_at: null }).eq("id", lf.editable.id)), /permission denied/);
+  const restored = ok(await alice.from("share_links").update({ revoked_at: null }).eq("id", lf.editable.id).select("*").single());
+  assert.equal(restored.permission, "editable");
+  ok(await addViaLink(lf.editable.token, lf, "After restore"));
+  ok(await alice.from("share_links").update({ revoked_at: new Date().toISOString() }).eq("id", lf.editable.id));
+  assert.match(await errOf(addViaLink(lf.editable.token, lf)), /invalid or has been revoked/);
   assert.match(await errOf(alice.from("share_links").update({ token: "y".repeat(40) }).eq("id", lf.readonly.id)), /Only a link's permission/);
   assert.match(await errOf(anon.rpc("trip_by_token", { p_token: "not-a-real-token" })), /invalid or has been revoked/);
 });
@@ -451,4 +460,65 @@ test("settle: export and import keep payments as payments", { skip }, async () =
   assert.equal(copy.expenses.filter((e) => e.kind === "settlement").length, source.expenses.filter((e) => e.kind === "settlement").length);
   file.expenses[0].kind = "refund";
   assert.match(await errOf(bob.rpc("import_trip", { p_data: file })), /invalid "kind"/);
+});
+
+test("undo: unmarking a payment is admin only and reopens a locked trip in one step", { skip }, async () => {
+  const f = await settleFixture();
+  let list = await pending(alice, f);
+  let last;
+  while (list.length) {
+    last = ok(await markPaid(alice, f, list[0])).expense;
+    list = await pending(alice, f);
+  }
+  assert.equal(ok(await alice.from("trips").select("is_locked").eq("id", f.tripId).single()).is_locked, true);
+
+  assert.match(await errOf(bob.rpc("trip_unmark_paid", { p_expense: last.id })), /only the trip admin/);
+  assert.match(await errOf(anon.rpc("trip_unmark_paid", { p_expense: last.id })), /permission denied/);
+  const normal = ok(await alice.from("expenses").select("id").eq("trip_id", f.tripId).eq("kind", "expense").limit(1).single());
+  assert.match(await errOf(alice.rpc("trip_unmark_paid", { p_expense: normal.id })), /no longer exists/);
+
+  const res = ok(await alice.rpc("trip_unmark_paid", { p_expense: last.id }));
+  assert.equal(res.reopened, true);
+  assert.equal(res.trip.is_locked, false);
+  assert.ok(res.trip.locked_at, "lock history is kept");
+  assert.equal(ok(await alice.from("expenses").select("id").eq("id", last.id)).length, 0);
+  assert.equal((await pending(alice, f)).length, 1);
+  // Unmarking twice (e.g. a double click) fails cleanly instead of doing anything else.
+  assert.match(await errOf(alice.rpc("trip_unmark_paid", { p_expense: last.id })), /no longer exists/);
+
+  // Undoing the unmark marks it paid again, which locks the trip again.
+  const [again] = await pending(alice, f);
+  assert.equal(ok(await markPaid(alice, f, again)).trip.is_locked, true);
+
+  // On an open trip, unmarking just removes the payment.
+  ok(await alice.from("trips").update({ is_locked: false }).eq("id", f.tripId));
+  const pay = ok(await alice.from("expenses").select("id").eq("trip_id", f.tripId).eq("kind", "settlement").limit(1).single());
+  const res2 = ok(await alice.rpc("trip_unmark_paid", { p_expense: pay.id }));
+  assert.equal(res2.reopened, false);
+  assert.equal(res2.trip.is_locked, false);
+});
+
+test("undo: a deleted expense or person comes back exactly as it was", { skip }, async () => {
+  const f = await settleFixture();
+  const viaLink = ok(await anon.rpc("trip_add_expense", {
+    p_token: f.token, p_description: "Lunch", p_amount: 10, p_paid_by: f.b, p_date: "2026-12-13", p_split_among: [f.a, f.b], p_shares: null,
+  }));
+  const before = toExpense(viaLink);
+  ok(await alice.from("expenses").delete().eq("id", before.id));
+  const back = ok(await alice.from("expenses").insert({
+    id: before.id, trip_id: f.tripId, description: before.description, amount: before.amount, paid_by: before.paidBy,
+    expense_date: before.date, split_among: before.splitAmong, shares: before.shares, added_via: before.addedVia,
+    created_at: new Date(before.createdAt).toISOString(),
+  }).select("*").single());
+  assert.deepEqual(toExpense(back), before);
+  // Undo never works around a lock or another owner's trip.
+  ok(await alice.from("expenses").delete().eq("id", before.id));
+  ok(await alice.from("trips").update({ is_locked: true }).eq("id", f.tripId));
+  assert.match(await errOf(alice.from("expenses").insert({ id: before.id, trip_id: f.tripId, description: "x", amount: 1, paid_by: f.a, expense_date: "2026-12-13", split_among: [f.a] })), /locked/);
+  ok(await alice.from("trips").update({ is_locked: false }).eq("id", f.tripId));
+  assert.match(await errOf(bob.from("expenses").insert({ id: before.id, trip_id: f.tripId, description: "x", amount: 1, paid_by: f.a, expense_date: "2026-12-13", split_among: [f.a] })), /row-level security|not part of this trip/);
+
+  const p = ok(await alice.from("people").insert({ trip_id: f.tripId, name: "Dev" }).select("id,name").single());
+  ok(await alice.from("people").delete().eq("id", p.id));
+  assert.deepEqual(ok(await alice.from("people").insert({ id: p.id, trip_id: f.tripId, name: p.name }).select("id,name").single()), p);
 });

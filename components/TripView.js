@@ -1,6 +1,6 @@
 "use client";
 
-import { useCallback, useEffect, useMemo, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import ExpenseForm from "./ExpenseForm";
 import People from "./People";
 import Summary from "./Summary";
@@ -97,6 +97,17 @@ export default function TripView({ api, onDeleted, initialNotice = null, onLoade
   const [adding, setAdding] = useState(false);
   const [renaming, setRenaming] = useState(false);
   const [exporting, setExporting] = useState(false);
+  const formDirty = useRef(false); // unsaved changes in the open add/edit form
+  const latest = useRef(null); // latest data, for undo callbacks that run after re-renders
+  latest.current = data;
+  const trackDirty = useCallback((d) => { formDirty.current = d; }, []);
+
+  // Closing or reloading the tab with an unsaved expense asks the browser to confirm.
+  useEffect(() => {
+    const onUnload = (ev) => { if (formDirty.current) { ev.preventDefault(); ev.returnValue = ""; } };
+    window.addEventListener("beforeunload", onUnload);
+    return () => window.removeEventListener("beforeunload", onUnload);
+  }, []);
 
   const load = useCallback(async () => {
     setRefreshing(true);
@@ -173,47 +184,117 @@ export default function TripView({ api, onDeleted, initialNotice = null, onLoade
     }
   };
   const toastErrors = (fn) => fn().catch((e) => toast(e.message, "error"));
+  // Success toast with an Undo button. Undo runs at most once; if it's rejected (e.g. the trip
+  // was locked or changed meanwhile) the error is shown and the page reloads.
+  const undoable = (text, undo) => toast(text, "ok", { action: { label: "Undo", onClick: () => toastErrors(() => write(undo)) } });
+  const setExpenses = (fn) => setData((d) => ({ ...d, expenses: fn(d.expenses) }));
+  const setPeople = (fn) => setData((d) => ({ ...d, people: fn(d.people) }));
+  const personName = (id) => latest.current?.people.find((p) => p.id === id)?.name ?? "someone";
+
+  const closeForms = () => { setAdding(false); setEditing(null); formDirty.current = false; };
+
+  // Admin only. The server records the payment and, once everyone is settled, locks the trip (one transaction).
+  async function markPaid(s) {
+    const res = await api.markPaid(s.from, s.to, s.amt / 100);
+    setData((d) => ({ ...d, trip: res.trip, expenses: [...d.expenses, res.expense] }));
+    if (res.trip.is_locked) closeForms();
+    const text = res.trip.is_locked
+      ? "All balances are settled. The trip is now locked."
+      : `Marked ${personName(s.from)} → ${personName(s.to)} (${money(s.amt / 100)}) as paid.`;
+    undoable(text, () => unmarkPaid(res.expense));
+  }
+  // Admin only. Removes a recorded payment; a locked trip is reopened since it's no longer settled.
+  async function unmarkPaid(e) {
+    const res = await api.unmarkPaid(e.id);
+    setData((d) => ({ ...d, trip: res.trip, expenses: d.expenses.filter((x) => x.id !== e.id) }));
+    const text = `Payment from ${personName(e.paidBy)} to ${personName(e.splitAmong[0])} unmarked${res.reopened ? ". The trip is open again." : "."}`;
+    undoable(text, () => markPaid({ from: e.paidBy, to: e.splitAmong[0], amt: Math.round(e.amount * 100) }));
+  }
 
   const actions = {
-    addPerson: (name) => write(async () => patch({ people: [...people, await api.addPerson(name)] })),
+    addPerson: (name) => write(async () => {
+      const p = await api.addPerson(name);
+      setPeople((ps) => [...ps, p]);
+      if (!isOwner) return toast(`${p.name} added.`);
+      undoable(`${p.name} added.`, async () => {
+        // Removing a person also removes their expenses, so undo only while they have none.
+        if (latest.current.expenses.some((e) => e.paidBy === p.id || e.splitAmong.includes(p.id))) {
+          throw new Error(`${p.name} is now part of some expenses, so they can't be removed automatically.`);
+        }
+        await api.removePerson(p.id);
+        setPeople((ps) => ps.filter((x) => x.id !== p.id));
+        toast(`${p.name} removed.`);
+      });
+    }),
     removePerson: (id) => write(async () => {
+      const p = people.find((x) => x.id === id);
       await api.removePerson(id);
-      patch({ people: people.filter((p) => p.id !== id) });
+      setPeople((ps) => ps.filter((x) => x.id !== id));
+      undoable(`${p.name} removed.`, async () => {
+        const back = await api.restorePerson(p);
+        setPeople((ps) => [...ps, back]);
+        toast(`${p.name} restored.`);
+      });
     }),
     addExpense: (e) => write(async () => {
       const created = await api.addExpense(e);
-      setData((d) => ({ ...d, expenses: [...d.expenses, created] }));
-      setAdding(false);
-      toast("Expense added.");
+      setExpenses((xs) => [...xs, created]);
+      closeForms();
+      // Only the owner can delete, so link users fix a mistake by editing instead.
+      if (!isOwner) return toast("Expense added. Made a mistake? You can edit it from the list.");
+      undoable(`Added “${created.description}”.`, async () => {
+        await api.removeExpense(created.id);
+        setExpenses((xs) => xs.filter((x) => x.id !== created.id));
+        toast("Expense removed.");
+      });
     }),
     updateExpense: (id, e) => write(async () => {
+      const before = expenses.find((x) => x.id === id);
       const updated = await api.updateExpense(id, e); // errors are shown inside the edit form
-      setData((d) => ({ ...d, expenses: d.expenses.map((x) => (x.id === id ? updated : x)) }));
-      setEditing(null);
-      toast("Expense updated.");
+      setExpenses((xs) => xs.map((x) => (x.id === id ? updated : x)));
+      closeForms();
+      undoable(`Updated “${updated.description}”.`, async () => {
+        const restored = await api.updateExpense(id, before);
+        setExpenses((xs) => xs.map((x) => (x.id === id ? restored : x)));
+        toast("Changes undone.");
+      });
     }),
     removeExpense: (id) => toastErrors(() => write(async () => {
+      const e = expenses.find((x) => x.id === id);
+      if (isPayment(e)) return unmarkPaid(e);
       await api.removeExpense(id);
-      setData((d) => ({ ...d, expenses: d.expenses.filter((e) => e.id !== id) }));
-      toast("Expense deleted.");
+      setExpenses((xs) => xs.filter((x) => x.id !== id));
+      undoable(`Deleted “${e.description}”.`, async () => {
+        const back = await api.restoreExpense(e);
+        setExpenses((xs) => [...xs, back]);
+        toast(`Restored “${e.description}”.`);
+      });
     })),
-    // Admin only. The server locks the trip in the same transaction once everyone is settled.
-    markPaid: (s) => toastErrors(() => write(async () => {
-      const res = await api.markPaid(s.from, s.to, s.amt / 100);
-      setData((d) => ({ ...d, trip: res.trip, expenses: [...d.expenses, res.expense] }));
-      if (res.trip.is_locked) {
-        setAdding(false);
-        setEditing(null);
-        toast("All balances are settled. The trip is now locked.");
-      } else {
-        toast("Payment marked as paid.");
-      }
-    })),
+    markPaid: (s) => toastErrors(() => write(() => markPaid(s))),
+    unmarkPaid: (e) => toastErrors(() => write(() => unmarkPaid(e))),
     rename: (name) => write(async () => {
+      const prev = trip.name;
       patch({ trip: await api.updateTrip({ name }) });
-      toast("Trip renamed.");
+      undoable("Trip renamed.", async () => {
+        patch({ trip: await api.updateTrip({ name: prev }) });
+        toast(`Name changed back to “${prev}”.`);
+      });
     }),
   };
+
+  // Closing the add/edit form by mistake (Esc, backdrop, Back) asks before throwing away typed data.
+  async function closeFormSafely() {
+    if (formDirty.current && !(await confirm({
+      title: "Discard changes?", icon: "alert", tone: "warning", confirmLabel: "Discard", cancelLabel: "Keep editing",
+      message: "You have unsaved changes in this expense.",
+    }))) return;
+    closeForms();
+  }
+
+  async function setLocked(next) {
+    if (next) closeForms();
+    patch({ trip: await api.setLocked(next) });
+  }
 
   async function toggleLock() {
     const ok = locked
@@ -227,11 +308,13 @@ export default function TripView({ api, onDeleted, initialNotice = null, onLoade
           (settlements.length ? `\n\nNote: balances aren't settled yet (${money(outstanding)} outstanding).` : ""),
       });
     if (!ok) return;
-    setEditing(null);
-    setAdding(false);
+    const next = !locked;
     try {
-      patch({ trip: await api.setLocked(!locked) });
-      toast(locked ? "Trip unlocked." : "Trip locked.");
+      await setLocked(next);
+      undoable(next ? "Trip locked." : "Trip unlocked.", async () => {
+        await setLocked(!next);
+        toast(next ? "Trip unlocked again." : "Trip locked again.");
+      });
     } catch (e) {
       toast(e.message, "error");
       load();
@@ -271,7 +354,8 @@ export default function TripView({ api, onDeleted, initialNotice = null, onLoade
   async function remove() {
     const ok = await confirm({
       title: `Delete “${trip.name}”?`, tone: "danger", icon: "trash", confirmLabel: "Delete trip",
-      message: `This permanently deletes the trip with its ${people.length} people, ${expenses.length} expenses and all share links. This cannot be undone.`,
+      message: `This permanently deletes the trip with its ${people.length} people, ${expenses.length} expenses and all share links. This cannot be undone. Export the trip first if you might need it.`,
+      requireText: trip.name,
     });
     if (!ok) return;
     try {
@@ -365,7 +449,8 @@ export default function TripView({ api, onDeleted, initialNotice = null, onLoade
           <Icon name="lock" />
           <div className="alert-body">
             {isOwner ? (
-              <><strong>{autoLocked ? "All settled. This trip was locked automatically." : "This trip is locked."}</strong> Nobody, including you, can add, edit or delete anything until you unlock it. Viewing and export still work.</>
+              <><strong>{autoLocked ? "All settled. This trip was locked automatically." : "This trip is locked."}</strong> Nobody, including you, can add, edit or delete anything until you unlock it. Viewing and export still work.
+                {autoLocked && " Marked a payment as paid by mistake? Use Unmark under Settle up; the trip reopens automatically."}</>
             ) : (
               <><strong>Trip closed.</strong> This trip has been closed by the admin. You can view expenses but cannot make changes.</>
             )}
@@ -412,6 +497,7 @@ export default function TripView({ api, onDeleted, initialNotice = null, onLoade
               <Summary
                 people={people} expenses={filtered} header={<DateFilter value={filterDate} onChange={setFilterDate} />}
                 onMarkPaid={isOwner && !locked && !filterDate ? actions.markPaid : undefined}
+                onUnmarkPaid={isOwner ? actions.unmarkPaid : undefined}
               />
 
               {spend.length > 0 && (
@@ -443,7 +529,8 @@ export default function TripView({ api, onDeleted, initialNotice = null, onLoade
               </div>
               {visible.length ? (
                 <ExpenseList
-                  people={people} expenses={visible} canEdit={canEdit} canDelete={canDelete} showSource={isOwner}
+                  people={people} expenses={visible} canEdit={canEdit} canDelete={canDelete} canUnmark={isOwner} showSource={isOwner}
+                  tripLocked={locked}
                   onEdit={setEditing} onRemove={actions.removeExpense}
                 />
               ) : (
@@ -519,15 +606,15 @@ export default function TripView({ api, onDeleted, initialNotice = null, onLoade
       </div>
 
       {adding && canEdit && (
-        <Modal title="Add expense" description={`Record a payment for ${trip.name}.`} onClose={() => setAdding(false)}>
-          <ExpenseForm people={people} onSubmit={actions.addExpense} onCancel={() => setAdding(false)} />
+        <Modal title="Add expense" description={`Record a payment for ${trip.name}.`} onClose={closeFormSafely}>
+          <ExpenseForm people={people} onSubmit={actions.addExpense} onCancel={closeFormSafely} onDirtyChange={trackDirty} />
         </Modal>
       )}
       {editing && canEdit && (
-        <Modal title="Edit expense" onClose={() => setEditing(null)}>
+        <Modal title="Edit expense" onClose={closeFormSafely}>
           <ExpenseForm
             key={editing.id} people={people} initial={editing}
-            onSubmit={(e) => actions.updateExpense(editing.id, e)} onCancel={() => setEditing(null)}
+            onSubmit={(e) => actions.updateExpense(editing.id, e)} onCancel={closeFormSafely} onDirtyChange={trackDirty}
           />
         </Modal>
       )}
