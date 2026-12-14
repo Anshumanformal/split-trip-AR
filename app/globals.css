@@ -290,7 +290,7 @@ input[type="date"] { min-width: 0; }
 select { appearance: none; padding-right: 2.25rem; cursor: pointer;
   background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='16' height='16' fill='none' stroke='%23667085' stroke-width='2' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='m4 6 4 4 4-4'/%3E%3C/svg%3E");
   background-repeat: no-repeat; background-position: right 0.7rem center; }
-.select-sm, .input-sm { min-height: var(--control-sm); font-size: var(--text-sm); }
+.select-sm, .input-sm, .family-editor .combo > input { min-height: var(--control-sm); font-size: var(--text-sm); }
 .input-group { position: relative; display: flex; align-items: center; }
 .input-group > .icon, .input-group > .prefix { position: absolute; left: var(--space-3); color: var(--text-3); pointer-events: none; }
 .input-group > input { padding-left: 2.25rem; }
@@ -402,6 +402,21 @@ select { appearance: none; padding-right: 2.25rem; cursor: pointer;
 .menu-item.danger { color: var(--danger); }
 .menu-item.danger:hover { background: var(--danger-soft); }
 .menu-item[aria-checked="true"]::after { content: "✓"; margin-left: auto; color: var(--primary-text); font-weight: 700; }
+/* Combobox (select or create) */
+.combo { position: relative; min-width: 0; }
+.combo > input { width: 100%; }
+.combo-list {
+  position: absolute; left: 0; right: 0; top: calc(100% + 4px); z-index: 60; min-width: 260px; max-height: 260px; overflow-y: auto;
+  list-style: none; margin: 0; background: var(--surface); border: 1px solid var(--border); border-radius: var(--radius-lg); box-shadow: var(--shadow-lg);
+  padding: var(--space-1); animation: pop var(--dur) var(--ease);
+}
+.combo-option {
+  display: flex; align-items: center; gap: var(--space-2); min-height: 36px; padding: var(--space-1) var(--space-3); border-radius: var(--radius-sm);
+  color: var(--text-2); cursor: pointer; font-size: var(--text-base);
+}
+.combo-option.active { background: var(--surface-3); color: var(--text); }
+.combo-option.create { color: var(--primary-text); font-weight: 500; }
+.combo-check { margin-left: auto; color: var(--primary-text); flex: none; }
 .menu-sep { height: 1px; background: var(--border); margin: var(--space-1) 0; }
 .menu-head { padding: var(--space-2) var(--space-3); }
 @keyframes pop { from { opacity: 0; transform: translateY(-4px) scale(0.98); } to { opacity: 1; transform: none; } }
@@ -689,7 +704,7 @@ select { appearance: none; padding-right: 2.25rem; cursor: pointer;
 
 /* ---------- Families ---------- */
 .people-add { display: flex; gap: var(--space-2); flex: 1 1 360px; max-width: 520px; min-width: 0; }
-.people-add input { flex: 1 1 0; min-width: 0; }
+.people-add > input, .people-add > .combo { flex: 1 1 0; min-width: 0; }
 .people-add .btn { flex: none; }
 .people-list li.person-row { display: block; }
 .person-main { display: flex; align-items: center; gap: var(--space-3); min-width: 0; }
@@ -722,7 +737,7 @@ select { appearance: none; padding-right: 2.25rem; cursor: pointer;
 .split-row .check .family-tag { flex: 0 1 auto; min-width: 0; margin-left: 0; }
 @media (max-width: 640px) {
   .people-add { flex-wrap: wrap; flex-basis: 100%; max-width: none; }
-  .people-add input { flex-basis: 100%; }
+  .people-add > input, .people-add > .combo { flex-basis: 100%; }
   .people-add .btn { flex: 1; }
   .family-head { padding-inline: var(--space-4); }
   .family-members { margin-left: var(--space-4); }

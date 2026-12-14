@@ -1,6 +1,6 @@
 "use client";
 
-import { useId, useState } from "react";
+import { useRef, useState } from "react";
 import { computeFamilyTotals, computeTotals, normFamily, spendingOnly } from "@/lib/calc";
 import { money } from "@/lib/format";
 import Icon from "./ui/Icon";
@@ -8,24 +8,26 @@ import { useConfirm } from "./ui/Confirm";
 import { useToast } from "./ui/Toast";
 import { Avatar, EmptyState } from "./ui/Primitives";
 import { familyIndex, familyLabel, familyNames, headcount } from "./families";
-
-// Reuses the existing spelling when a family name matches one already on the trip ("sharma" -> "Sharma").
-const matchFamily = (typed, names) => {
-  const n = normFamily(typed);
-  return names.find((x) => x.toLowerCase() === n.toLowerCase()) ?? n;
-};
+import FamilyPicker, { resolveFamily } from "./FamilyPicker";
 
 // Owner only: inline editor to move a person into a family, or out of it (empty = no family).
-function FamilyEditor({ person, listId, names, onSave, onClose }) {
-  const [value, setValue] = useState(normFamily(person.family));
+function FamilyEditor({ person, names, onSave, onClose }) {
+  const [value, setValue] = useState({ text: normFamily(person.family), createNew: false });
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
+  const inputRef = useRef(null);
   async function submit(ev) {
     ev.preventDefault();
+    const r = resolveFamily(value, names);
+    if (r.error) {
+      setError(r.error);
+      inputRef.current?.focus();
+      return;
+    }
     setBusy(true);
     setError("");
     try {
-      await onSave(person.id, matchFamily(value, names) || null);
+      await onSave(person.id, r.family);
       onClose();
     } catch (e) {
       setError(e.message);
@@ -34,11 +36,10 @@ function FamilyEditor({ person, listId, names, onSave, onClose }) {
   }
   return (
     <form className="family-editor" onSubmit={submit} noValidate>
-      <input
-        autoFocus className="input-sm grow" list={listId} maxLength={40} placeholder="Family name (empty = no family)"
+      <FamilyPicker
+        autoFocus className="grow" inputRef={inputRef} names={names} placeholder="Select or create a family (empty = none)"
         aria-label={`${person.name}'s family`} value={value}
-        onChange={(e) => { setValue(e.target.value); setError(""); }}
-        onKeyDown={(e) => { if (e.key === "Escape") { e.stopPropagation(); onClose(); } }}
+        onChange={(v) => { setValue(v); setError(""); }} onEscape={onClose}
       />
       <div className="row">
         <button type="button" className="btn btn-ghost btn-sm" onClick={onClose} disabled={busy}>Cancel</button>
@@ -54,9 +55,9 @@ function FamilyEditor({ person, listId, names, onSave, onClose }) {
 export default function People({ people, expenses, canAdd = true, canManage, onAdd, onRemove, onSetFamily }) {
   const confirm = useConfirm();
   const toast = useToast();
-  const listId = useId();
   const [name, setName] = useState("");
-  const [family, setFamily] = useState("");
+  const [family, setFamily] = useState({ text: "", createNew: false });
+  const familyRef = useRef(null);
   const [error, setError] = useState("");
   const [busy, setBusy] = useState(false);
   const [editingFamily, setEditingFamily] = useState(null); // person id
@@ -72,10 +73,18 @@ export default function People({ people, expenses, canAdd = true, canManage, onA
     const n = name.trim();
     if (!n) return;
     if (people.some((p) => p.name.toLowerCase() === n.toLowerCase())) return setError(`"${n}" is already in this trip.`);
+    const r = resolveFamily(family, names);
+    if (r.error) {
+      setError(r.error);
+      familyRef.current?.focus();
+      return;
+    }
     setBusy(true);
     try {
-      await onAdd(n, matchFamily(family, names) || null);
-      setName(""); // the family is kept, so the next member of the same family is quick to add
+      await onAdd(n, r.family);
+      setName("");
+      // The family is kept (as the saved spelling), so the next member of the same family is quick to add.
+      setFamily({ text: r.family ?? "", createNew: false });
     } catch (e) {
       setError(e.message);
     } finally {
@@ -123,7 +132,7 @@ export default function People({ people, expenses, canAdd = true, canManage, onA
             </button>
           )}
         </div>
-        {editing && <FamilyEditor person={p} listId={listId} names={names} onSave={onSetFamily} onClose={() => setEditingFamily(null)} />}
+        {editing && <FamilyEditor person={p} names={names} onSave={onSetFamily} onClose={() => setEditingFamily(null)} />}
       </li>
     );
   };
@@ -141,12 +150,11 @@ export default function People({ people, expenses, canAdd = true, canManage, onA
         {canAdd && (
           <form onSubmit={submit} className="people-add">
             <input aria-label="Person's name" placeholder="Add a person (e.g. your name)" maxLength={40} value={name} onChange={(e) => { setName(e.target.value); setError(""); }} />
-            <input aria-label="Family (optional)" placeholder="Family (optional)" list={listId} maxLength={40} value={family} onChange={(e) => { setFamily(e.target.value); setError(""); }} />
+            <FamilyPicker aria-label="Family (optional)" placeholder="Family: select or create (optional)" inputRef={familyRef} names={names} value={family} onChange={(v) => { setFamily(v); setError(""); }} />
             <button className="btn btn-secondary" disabled={busy || !name.trim()}><Icon name="userPlus" size={16} /> Add</button>
           </form>
         )}
       </div>
-      <datalist id={listId}>{names.map((n) => <option key={n} value={n} />)}</datalist>
       {error && <div style={{ padding: "var(--space-3) var(--space-5) 0" }}><div className="alert alert-error" role="alert"><Icon name="alert" /><div className="alert-body">{error}</div></div></div>}
       {people.length ? (
         <ul className="people-list">

@@ -6,7 +6,7 @@ A simple Next.js app for splitting trip expenses.
 - Forgot password is **disabled for now** (the code is kept, commented out, in `components/AuthForms.js`).
 - The signed-in **owner creates trips** and **share links** — each link is **Readonly** (view only, the default) or **Editable** (can also add people and add/edit expenses). No sign-in needed to use a link.
 - The owner can change a link's permission or **revoke** it any time; revoked links stop working for good.
-- **Families:** people can be grouped into families (e.g. Sharma ×2, Iyer ×3). Expenses are still split per head (everyone counts as 1), but balances and settle-up are shown **by family**; someone without a family is a family of 1, shown by their own name.
+- **Families:** people can be grouped into families (e.g. Sharma ×2, Iyer ×3). Expenses are still split per head (everyone counts as 1), but balances and settle-up are shown **by family**; someone without a family is a family of 1, shown by their own name. The family field is a select-or-create picker: typing "Anshu" offers the existing "Anshu family", look-alike names and typos ("Ansu") must be picked from the list or explicitly created as a new family, and names match ignoring case, spaces and a trailing "family" ("Anshu" = "Anshu family"). After updating, re-run `supabase/schema.sql` so the database groups families the same way.
 - Expenses can be split **equally** (among selected people) or by **exact amounts**.
 - See per person: **paid, share, and net (gets back / owes)** — for all time, **today**, or any date — plus suggested **settle-up** payments.
 - Owner can **edit expenses** (amount, description, date, payer, split), rename/delete trips and delete expenses/people.

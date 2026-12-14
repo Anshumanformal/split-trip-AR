@@ -587,7 +587,7 @@ async function familyFixture() {
   const tripId = ok(await alice.from("trips").insert({ name: "Ooty Trip" }).select("id").single()).id;
   const ppl = ok(await alice.from("people").insert([
     { name: "A", family: "Sharma" }, { name: "B", family: " sharma " },
-    { name: "C", family: "Iyer" }, { name: "D", family: "IYER" }, { name: "E", family: "Iyer" },
+    { name: "C", family: "Iyer" }, { name: "D", family: "IYER" }, { name: "E", family: "Iyer family" }, // all one family
   ].map((p) => ({ trip_id: tripId, ...p }))).select("id,name,family"));
   const [a, b, c, d, e] = ppl.map((p) => p.id);
   const token = ok(await alice.from("share_links").insert({ trip_id: tripId, permission: "editable" }).select("token").single()).token;
@@ -614,7 +614,7 @@ test("families: labels are trimmed and collapsed, empty means none, max 40 chara
 test("families: share links see families and can add a person with a family", { skip }, async () => {
   const f = await familyFixture();
   const view = ok(await anon.rpc("trip_by_token", { p_token: f.token }));
-  assert.deepEqual(view.people.map((p) => [p.name, p.family]), [["A", "Sharma"], ["B", "sharma"], ["C", "Iyer"], ["D", "IYER"], ["E", "Iyer"]]);
+  assert.deepEqual(view.people.map((p) => [p.name, p.family]), [["A", "Sharma"], ["B", "sharma"], ["C", "Iyer"], ["D", "IYER"], ["E", "Iyer family"]]);
   const added = ok(await anon.rpc("trip_add_person", { p_token: f.token, p_name: "F", p_family: "  Iyer  " }));
   assert.equal(added.family, "Iyer");
   const solo = ok(await anon.rpc("trip_add_person", { p_token: f.token, p_name: "G" })); // old call shape still works

@@ -62,10 +62,11 @@ drop trigger if exists people_normalize on public.people;
 create trigger people_normalize before insert or update on public.people
   for each row execute function public.people_normalize();
 
--- The family a person belongs to: 'f:<lower-case family>' or, without a family, 'p:<person id>'.
+-- The family a person belongs to: 'f:<lower-case family, without a trailing word "family">'
+-- or, without a family, 'p:<person id>'. Must match lib/calc.js familyKey.
 create or replace function public.family_key(p_id uuid, p_family text)
 returns text language sql immutable set search_path = public as $$
-  select coalesce('f:' || lower(nullif(btrim(regexp_replace(p_family, '\s+', ' ', 'g')), '')), 'p:' || p_id::text);
+  select coalesce('f:' || lower(regexp_replace(nullif(btrim(regexp_replace(p_family, '\s+', ' ', 'g')), ''), '\s+family$', '', 'i')), 'p:' || p_id::text);
 $$;
 
 create table if not exists public.expenses (
