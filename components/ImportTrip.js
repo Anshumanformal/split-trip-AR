@@ -4,15 +4,19 @@ import { useRef, useState } from "react";
 import { money, prettyDate } from "@/lib/format";
 import { MAX_FILE_BYTES, parseTripFile } from "@/lib/tripFile";
 import { importTrip } from "@/lib/tripApi";
+import Icon from "./ui/Icon";
+import Modal from "./ui/Modal";
+import { Alert, StatCard } from "./ui/Primitives";
 
 // Import a trip file exported from SplitTripAR: pick file -> validate -> preview -> confirm.
-export default function ImportTrip({ existingNames = [], onImported }) {
+export default function ImportTrip({ existingNames = [], onImported, className = "btn btn-secondary" }) {
   const input = useRef(null);
   const [parsed, setParsed] = useState(null); // { data, preview, fileName }
   const [error, setError] = useState("");
   const [busy, setBusy] = useState(""); // "" | "reading" | "importing"
 
   function reset() {
+    if (busy === "importing") return;
     setParsed(null);
     setError("");
     if (input.current) input.current.value = "";
@@ -56,64 +60,50 @@ export default function ImportTrip({ existingNames = [], onImported }) {
   const duplicate = p && existingNames.some((n) => n.trim().toLowerCase() === p.name.toLowerCase());
 
   return (
-    <div className="stack">
+    <>
       <input ref={input} type="file" accept=".json,application/json" hidden onChange={pick} />
-      <div className="row wrap">
-        <button type="button" className="btn btn-ghost btn-sm" onClick={() => input.current?.click()} disabled={Boolean(busy)}>
-          {busy === "reading" ? "Reading…" : "⬆ Import trip"}
-        </button>
-        <span className="muted small">Got a trip file from a friend? Import it as a new trip in your account.</span>
-      </div>
+      <button type="button" className={className} onClick={() => input.current?.click()} disabled={Boolean(busy)} title="Import a trip file exported from SplitTripAR">
+        <Icon name="upload" size={16} /> {busy === "reading" ? "Reading…" : "Import trip"}
+      </button>
 
       {(error || parsed) && (
-        <div className="card import-preview">
-          {parsed && (
-            <>
-              <div className="row between wrap">
-                <h2>Import “{p.name}”?</h2>
-                <span className="muted small">{parsed.fileName}</span>
-              </div>
-              <div className="preview-grid">
-                <div className="stat">
-                  <span className="stat-label">Dates</span>
-                  <span className="stat-value small-value">
-                    {p.from ? (p.from === p.to ? prettyDate(p.from) : `${prettyDate(p.from)} – ${prettyDate(p.to)}`) : "No expenses"}
-                  </span>
+        <Modal
+          title={parsed ? `Import “${p.name}”?` : "Can't import this file"}
+          description={parsed ? `From ${parsed.fileName}. It will be added as a new trip in your account.` : undefined}
+          icon={parsed ? "upload" : "alert"} iconTone={parsed ? "" : "danger"} onClose={reset}
+        >
+          <div className="stack">
+            {parsed && (
+              <>
+                <div className="preview-grid">
+                  <StatCard label="Dates" value={p.from ? (p.from === p.to ? prettyDate(p.from) : `${prettyDate(p.from)} – ${prettyDate(p.to)}`) : "No expenses"} />
+                  <StatCard label="Expenses" value={p.expenseCount} />
+                  <StatCard label="Total spent" value={money(p.total)} />
+                  <StatCard label="People" value={p.people.length} />
                 </div>
-                <div className="stat">
-                  <span className="stat-label">Expenses</span>
-                  <span className="stat-value">{p.expenseCount}</span>
-                </div>
-                <div className="stat">
-                  <span className="stat-label">Total spent</span>
-                  <span className="stat-value">{money(p.total)}</span>
-                </div>
-                <div className="stat">
-                  <span className="stat-label">People</span>
-                  <span className="stat-value">{p.people.length}</span>
-                </div>
-              </div>
-              {p.people.length > 0 && <p className="muted small">{p.people.join(", ")}</p>}
-              {duplicate && (
-                <p className="alert alert-info">
-                  You already have a trip named “{p.name}”. Importing creates a separate copy; your existing trip won&apos;t be changed.
-                </p>
-              )}
-            </>
-          )}
-          {error && <p className="alert alert-error">{error}</p>}
-          <div className="row end">
-            <button type="button" className="btn btn-ghost" onClick={reset} disabled={busy === "importing"}>
+                {p.people.length > 0 && <p className="muted small">{p.people.join(", ")}</p>}
+                {duplicate && (
+                  <Alert kind="info">
+                    You already have a trip named “{p.name}”. Importing creates a separate copy; your existing trip won&apos;t be changed.
+                  </Alert>
+                )}
+              </>
+            )}
+            {error && <Alert kind="error" role="alert">{error}</Alert>}
+          </div>
+          <div className="modal-foot">
+            <button type="button" className="btn btn-secondary" onClick={reset} disabled={busy === "importing"}>
               {parsed ? "Cancel" : "Close"}
             </button>
             {parsed && (
               <button type="button" className="btn btn-primary" onClick={confirmImport} disabled={Boolean(busy)}>
+                {busy === "importing" && <span className="spinner" />}
                 {busy === "importing" ? "Importing…" : "Import as new trip"}
               </button>
             )}
           </div>
-        </div>
+        </Modal>
       )}
-    </div>
+    </>
   );
 }

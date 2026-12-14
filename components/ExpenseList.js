@@ -1,44 +1,64 @@
 "use client";
 
-import { money, prettyDate } from "@/lib/format";
+import { money } from "@/lib/format";
+import Icon from "./ui/Icon";
+import { useConfirm } from "./ui/Confirm";
+
+function DateTile({ iso }) {
+  const d = new Date(iso + "T00:00:00");
+  return (
+    <div className="expense-date" aria-hidden="true">
+      <div className="m">{d.toLocaleDateString("en-IN", { month: "short" })}</div>
+      <div className="d">{d.getDate()}</div>
+    </div>
+  );
+}
 
 export default function ExpenseList({ people, expenses, canEdit, canDelete, showSource, onEdit, onRemove }) {
+  const confirm = useConfirm();
   const name = (id) => people.find((p) => p.id === id)?.name ?? "(removed)";
   const sorted = [...expenses].sort((a, b) => b.date.localeCompare(a.date) || b.createdAt - a.createdAt);
 
-  if (!sorted.length) return <p className="empty">No expenses for this period.</p>;
+  if (!sorted.length) return null;
+
+  async function remove(e) {
+    const ok = await confirm({
+      title: "Delete expense?", tone: "danger", icon: "trash", confirmLabel: "Delete expense",
+      message: `“${e.description}” (${money(e.amount)}) will be permanently removed and balances will be recalculated.`,
+    });
+    if (ok) onRemove(e.id);
+  }
 
   return (
     <ul className="expense-list">
       {sorted.map((e) => (
         <li key={e.id} className="expense">
+          <DateTile iso={e.date} />
           <div className="expense-main">
             <div className="expense-title">
-              {e.description}
-              {showSource && e.addedVia === "link" && <span className="badge badge-info">via link</span>}
+              <span className="truncate">{e.description}</span>
+              {showSource && e.addedVia === "link" && <span className="badge badge-info"><Icon name="link" size={11} /> via link</span>}
             </div>
-            <div className="muted small">
-              {prettyDate(e.date)} · paid by <strong>{name(e.paidBy)}</strong>
-            </div>
-            <div className="muted small">
+            <div className="expense-sub">
+              Paid by <strong className="strong">{name(e.paidBy)}</strong>
+              {" · "}
               {e.shares
                 ? Object.entries(e.shares).map(([id, amt]) => `${name(id)} ${money(amt)}`).join(", ")
-                : `Split equally: ${e.splitAmong.map(name).join(", ")}`}
+                : e.splitAmong.length === people.length && people.length > 1
+                  ? `Split equally among everyone (${e.splitAmong.length})`
+                  : `Split equally: ${e.splitAmong.map(name).join(", ")}`}
             </div>
           </div>
           <div className="expense-side">
             <span className="expense-amt">{money(e.amount)}</span>
             {canEdit && (
               <button className="icon-btn" title="Edit expense" aria-label={`Edit ${e.description}`} onClick={() => onEdit(e)}>
-                ✏️
+                <Icon name="edit" size={16} />
               </button>
             )}
             {canDelete && (
-              <button
-                className="icon-btn" title="Delete expense"
-                onClick={() => confirm(`Delete "${e.description}"?`) && onRemove(e.id)}
-              >
-                🗑
+              <button className="icon-btn danger" title="Delete expense" aria-label={`Delete ${e.description}`} onClick={() => remove(e)}>
+                <Icon name="trash" size={16} />
               </button>
             )}
           </div>

@@ -5,7 +5,14 @@ import { useRouter } from "next/navigation";
 import AuthForms from "@/components/AuthForms";
 import ConfigMissing from "@/components/ConfigMissing";
 import { useAuth } from "@/components/AuthProvider";
+import Icon from "@/components/ui/Icon";
 import { isConfigured } from "@/lib/supabase";
+
+const FEATURES = [
+  ["scale", "Split equally or by exact amounts", "Handle shared dinners and one-off costs in the same trip."],
+  ["link", "Share a link, no sign-up needed", "Give friends Editable or Readonly access. Revoke any time."],
+  ["checkCircle", "Know exactly who owes whom", "Live balances with the fewest payments needed to settle up."],
+];
 
 export default function Home() {
   const { session, loading, recoveryLink, clearRecoveryLink } = useAuth();
@@ -18,21 +25,25 @@ export default function Home() {
     if (session && !holding) router.replace("/dashboard/");
   }, [session, holding, router]);
 
-  if (!isConfigured) return <ConfigMissing />;
+  if (!isConfigured) return <div className="page"><ConfigMissing /></div>;
   if (loading || (session && !holding)) return <div className="loading">Loading…</div>;
 
   return (
-    <div className="hero">
-      <div className="hero-text">
+    <div className="landing">
+      <div>
+        <span className="badge badge-primary" style={{ marginBottom: "var(--space-4)" }}>Trip expense manager</span>
         <h1>Split trip expenses, without the maths.</h1>
-        <p className="muted">
-          Create a trip, share one link with your friends, and everyone adds what they paid. SplitTripAR shows who
-          spent what and exactly who owes whom.
+        <p className="lead">
+          Create a trip, share one link with your friends, and everyone adds what they paid. SplitTripAR shows who spent
+          what and exactly who owes whom.
         </p>
-        <ul className="ticks">
-          <li>Split equally or by exact amounts</li>
-          <li>Friends add expenses from a link. No sign-up needed.</li>
-          <li>Daily and all-time balances with settle-up suggestions</li>
+        <ul className="feature-list">
+          {FEATURES.map(([icon, title, text]) => (
+            <li key={title}>
+              <span className="feature-icon"><Icon name={icon} /></span>
+              <div><strong>{title}</strong><span>{text}</span></div>
+            </li>
+          ))}
         </ul>
       </div>
       <AuthForms

@@ -6,23 +6,96 @@ import People from "./People";
 import Summary from "./Summary";
 import ExpenseList from "./ExpenseList";
 import SharePanel from "./SharePanel";
+import { BarChart, HBarList, spendingSeries } from "./Charts";
+import Icon from "./ui/Icon";
+import Menu from "./ui/Menu";
+import Modal from "./ui/Modal";
+import { useConfirm } from "./ui/Confirm";
+import { useToast } from "./ui/Toast";
+import { Alert, EmptyState, Skeleton, StatCard, TripStatus, PermissionBadge } from "./ui/Primitives";
 import { money, todayISO, prettyDate } from "@/lib/format";
 import { buildTripExport, tripFileName } from "@/lib/tripFile";
 import { computeTotals, computeSettlements } from "@/lib/calc";
 
-export default function TripView({ api, onDeleted, initialNotice = null }) {
+function dateRange(expenses) {
+  if (!expenses.length) return null;
+  const d = expenses.map((e) => e.date).sort();
+  return d[0] === d[d.length - 1] ? prettyDate(d[0]) : `${prettyDate(d[0])} – ${prettyDate(d[d.length - 1])}`;
+}
+
+function DateFilter({ value, onChange }) {
+  const today = todayISO();
+  return (
+    <div className="segmented small" role="group" aria-label="Filter by date">
+      <button type="button" aria-pressed={value === null} className={value === null ? "active" : ""} onClick={() => onChange(null)}>All time</button>
+      <button type="button" aria-pressed={value === today} className={value === today ? "active" : ""} onClick={() => onChange(today)}>Today</button>
+      <input
+        type="date" className="input-sm" aria-label="Pick a date" value={value || ""} onChange={(e) => onChange(e.target.value || null)}
+        style={{ width: "auto", minHeight: 28, border: "none", boxShadow: "none", background: "transparent", fontSize: "var(--text-sm)" }}
+      />
+    </div>
+  );
+}
+
+function TripSkeleton() {
+  return (
+    <div className="stack-lg" aria-busy="true" aria-label="Loading trip">
+      <Skeleton height={34} width="40%" />
+      <Skeleton height={16} width="60%" />
+      <div className="stat-grid">{[0, 1, 2, 3].map((i) => <Skeleton key={i} height={104} />)}</div>
+      <Skeleton height={280} />
+    </div>
+  );
+}
+
+function RenameModal({ name, onSave, onClose }) {
+  const [value, setValue] = useState(name);
+  const [error, setError] = useState("");
+  const [busy, setBusy] = useState(false);
+  async function submit(ev) {
+    ev.preventDefault();
+    const n = value.trim();
+    if (!n) return setError("Enter a trip name.");
+    if (n === name) return onClose();
+    setBusy(true);
+    try {
+      await onSave(n.slice(0, 60));
+      onClose();
+    } catch (e) {
+      setError(e.message);
+      setBusy(false);
+    }
+  }
+  return (
+    <Modal size="sm" title="Rename trip" onClose={onClose}>
+      <form onSubmit={submit} noValidate>
+        <label className="field">
+          <span>Trip name</span>
+          <input data-autofocus maxLength={60} value={value} aria-invalid={Boolean(error)} onChange={(e) => { setValue(e.target.value); setError(""); }} />
+          {error && <span className="field-error"><Icon name="alert" size={12} />{error}</span>}
+        </label>
+        <div className="modal-foot">
+          <button type="button" className="btn btn-secondary" onClick={onClose}>Cancel</button>
+          <button className="btn btn-primary" disabled={busy}>{busy ? "Saving…" : "Save"}</button>
+        </div>
+      </form>
+    </Modal>
+  );
+}
+
+export default function TripView({ api, onDeleted, initialNotice = null, onLoaded }) {
+  const toast = useToast();
+  const confirm = useConfirm();
   const [data, setData] = useState(null);
   const [loadError, setLoadError] = useState("");
-  const [notice, setNotice] = useState(null);
   const [refreshing, setRefreshing] = useState(false);
   const [filterDate, setFilterDate] = useState(null); // null = all time
+  const [query, setQuery] = useState("");
+  const [tab, setTab] = useState("overview");
   const [editing, setEditing] = useState(null); // expense being edited
+  const [adding, setAdding] = useState(false);
+  const [renaming, setRenaming] = useState(false);
   const [exporting, setExporting] = useState(false);
-
-  const flash = useCallback((text, kind = "error") => {
-    setNotice({ text, kind });
-    setTimeout(() => setNotice(null), 5000);
-  }, []);
 
   const load = useCallback(async () => {
     setRefreshing(true);
@@ -48,15 +121,12 @@ export default function TripView({ api, onDeleted, initialNotice = null }) {
   }, [load]);
 
   useEffect(() => {
-    if (initialNotice) flash(initialNotice, "ok");
-  }, [initialNotice, flash]);
+    if (initialNotice) toast(initialNotice, "ok");
+  }, [initialNotice, toast]);
 
   useEffect(() => {
-    if (!editing) return;
-    const onKey = (ev) => ev.key === "Escape" && setEditing(null);
-    window.addEventListener("keydown", onKey);
-    return () => window.removeEventListener("keydown", onKey);
-  }, [editing]);
+    if (data?.trip?.name) onLoaded?.(data.trip.name);
+  }, [data?.trip?.name, onLoaded]);
 
   const filtered = useMemo(
     () => (data ? (filterDate ? data.expenses.filter((e) => e.date === filterDate) : data.expenses) : []),
@@ -66,15 +136,13 @@ export default function TripView({ api, onDeleted, initialNotice = null }) {
   if (loadError && !data) {
     return (
       <div className="card narrow">
-        <h2>Can&apos;t open this trip</h2>
-        <p className="muted">{loadError}</p>
+        <EmptyState icon="alert" title="Can't open this trip">{loadError}</EmptyState>
       </div>
     );
   }
-  if (!data) return <div className="loading">Loading trip…</div>;
+  if (!data) return <TripSkeleton />;
 
   const { trip, people, expenses } = data;
-  const total = filtered.reduce((s, e) => s + e.amount, 0);
   const patch = (p) => setData((d) => ({ ...d, ...p }));
 
   // UI permissions mirror what the server enforces: the trip lock always wins over link permissions.
@@ -83,6 +151,12 @@ export default function TripView({ api, onDeleted, initialNotice = null }) {
   const readonlyLink = !isOwner && data.permission !== "editable";
   const canEdit = !locked && !readonlyLink; // add/edit people and expenses
   const canDelete = isOwner && !locked;
+
+  const allTotal = expenses.reduce((s, e) => s + e.amount, 0);
+  const total = filtered.reduce((s, e) => s + e.amount, 0);
+  const settlements = computeSettlements(computeTotals(people, expenses));
+  const outstanding = settlements.reduce((s, x) => s + x.amt, 0) / 100;
+  const range = dateRange(expenses);
 
   // A rejected write usually means the page is stale (e.g. the trip was just locked): reload it.
   const write = async (fn) => {
@@ -93,7 +167,7 @@ export default function TripView({ api, onDeleted, initialNotice = null }) {
       throw e;
     }
   };
-  const flashErrors = (fn) => fn().catch((e) => flash(e.message));
+  const toastErrors = (fn) => fn().catch((e) => toast(e.message, "error"));
 
   const actions = {
     addPerson: (name) => write(async () => patch({ people: [...people, await api.addPerson(name)] })),
@@ -103,45 +177,48 @@ export default function TripView({ api, onDeleted, initialNotice = null }) {
     }),
     addExpense: (e) => write(async () => {
       const created = await api.addExpense(e);
-      patch({ expenses: [...expenses, created] });
-      flash("Expense added.", "ok");
+      setData((d) => ({ ...d, expenses: [...d.expenses, created] }));
+      setAdding(false);
+      toast("Expense added.");
     }),
     updateExpense: (id, e) => write(async () => {
       const updated = await api.updateExpense(id, e); // errors are shown inside the edit form
       setData((d) => ({ ...d, expenses: d.expenses.map((x) => (x.id === id ? updated : x)) }));
       setEditing(null);
-      flash("Expense updated.", "ok");
+      toast("Expense updated.");
     }),
-    removeExpense: (id) => flashErrors(() => write(async () => {
+    removeExpense: (id) => toastErrors(() => write(async () => {
       await api.removeExpense(id);
-      patch({ expenses: expenses.filter((e) => e.id !== id) });
+      setData((d) => ({ ...d, expenses: d.expenses.filter((e) => e.id !== id) }));
+      toast("Expense deleted.");
     })),
-    updateTrip: (p) => flashErrors(() => write(async () => patch({ trip: await api.updateTrip(p) }))),
+    rename: (name) => write(async () => {
+      patch({ trip: await api.updateTrip({ name }) });
+      toast("Trip renamed.");
+    }),
   };
 
   async function toggleLock() {
-    if (locked) {
-      if (!confirm(`Unlock "${trip.name}"? Expenses can be added and changed again, according to each share link's permission.`)) return;
-    } else {
-      const unsettled = computeSettlements(computeTotals(people, expenses)).length > 0;
-      const msg = `Lock "${trip.name}"?\n\nThe trip becomes read-only for everyone, including you and Editable links: ` +
-        "no expenses or people can be added, edited or deleted. Viewing and export keep working. You can unlock it later." +
-        (unsettled ? "\n\nNote: balances aren't settled yet." : "");
-      if (!confirm(msg)) return;
-    }
+    const ok = locked
+      ? await confirm({
+        title: `Unlock “${trip.name}”?`, icon: "unlock", confirmLabel: "Unlock trip",
+        message: "Expenses can be added and changed again, according to each share link's permission.",
+      })
+      : await confirm({
+        title: `Lock “${trip.name}”?`, icon: "lock", tone: "warning", confirmLabel: "Lock trip",
+        message: "The trip becomes read-only for everyone, including you and Editable links: no expenses or people can be added, edited or deleted.\n\nViewing and export keep working. You can unlock it later." +
+          (settlements.length ? `\n\nNote: balances aren't settled yet (${money(outstanding)} outstanding).` : ""),
+      });
+    if (!ok) return;
     setEditing(null);
+    setAdding(false);
     try {
       patch({ trip: await api.setLocked(!locked) });
-      flash(locked ? "Trip unlocked." : "Trip locked.", "ok");
+      toast(locked ? "Trip unlocked." : "Trip locked.");
     } catch (e) {
-      flash(e.message);
+      toast(e.message, "error");
       load();
     }
-  }
-
-  async function rename() {
-    const name = (prompt("Trip name:", trip.name) || "").trim();
-    if (name && name !== trip.name) await actions.updateTrip({ name: name.slice(0, 60) });
   }
 
   async function exportTrip() {
@@ -159,136 +236,268 @@ export default function TripView({ api, onDeleted, initialNotice = null }) {
       a.click();
       a.remove();
       URL.revokeObjectURL(url);
-      flash("Trip exported.", "ok");
+      toast("Trip exported.");
     } catch (e) {
-      flash(`Export failed: ${e.message}`);
+      toast(`Export failed: ${e.message}`, "error");
     } finally {
       setExporting(false);
     }
   }
 
   async function remove() {
-    if (!confirm(`Delete "${trip.name}" with all its people and expenses? This cannot be undone.`)) return;
+    const ok = await confirm({
+      title: `Delete “${trip.name}”?`, tone: "danger", icon: "trash", confirmLabel: "Delete trip",
+      message: `This permanently deletes the trip with its ${people.length} people, ${expenses.length} expenses and all share links. This cannot be undone.`,
+    });
+    if (!ok) return;
     try {
       await api.deleteTrip();
       onDeleted?.();
     } catch (e) {
-      flash(e.message);
+      toast(e.message, "error");
     }
   }
 
+  const tabs = [
+    { id: "overview", label: "Overview", icon: "pieChart" },
+    { id: "expenses", label: "Expenses", icon: "receipt", count: expenses.length },
+    { id: "people", label: "Participants", icon: "users", count: people.length },
+    ...(isOwner ? [
+      { id: "sharing", label: "Sharing", icon: "share", count: data.links.length },
+      { id: "settings", label: "Settings", icon: "settings" },
+    ] : []),
+  ];
+  const activeTab = tabs.some((t) => t.id === tab) ? tab : "overview";
+
+  const q = query.trim().toLowerCase();
+  const name = (id) => people.find((p) => p.id === id)?.name ?? "";
+  const visible = q ? filtered.filter((e) => e.description.toLowerCase().includes(q) || name(e.paidBy).toLowerCase().includes(q)) : filtered;
+
+  const totals = computeTotals(people, expenses);
+  const series = spendingSeries(expenses, 10);
+
+  const onTabKey = (ev) => {
+    const i = tabs.findIndex((t) => t.id === activeTab);
+    const next = ev.key === "ArrowRight" ? i + 1 : ev.key === "ArrowLeft" ? i - 1 : null;
+    if (next === null) return;
+    const t = tabs[(next + tabs.length) % tabs.length];
+    setTab(t.id);
+    document.getElementById(`tab-${t.id}`)?.focus();
+  };
+
   return (
-    <div className="stack-lg">
-      <div className="trip-head">
-        <div>
+    <div className="trip-layout">
+      <div className="trip-hero">
+        <div style={{ minWidth: 0 }}>
           <h1>
-            {trip.name}{" "}
-            {locked ? <span className="badge badge-neg status-badge">🔒 Locked</span> : <span className="badge badge-pos status-badge">Open</span>}
-            {readonlyLink && <span className="badge status-badge">👁 Readonly</span>}
+            <span>{trip.name}</span>
+            <TripStatus locked={locked} />
+            {!isOwner && <PermissionBadge permission={readonlyLink ? "readonly" : "editable"} />}
           </h1>
-          <p className="muted">
-            {people.length} {people.length === 1 ? "person" : "people"} · {expenses.length} expense{expenses.length === 1 ? "" : "s"} ·{" "}
-            {money(expenses.reduce((s, e) => s + e.amount, 0))} total
-          </p>
+          <div className="trip-meta">
+            <span><Icon name="calendar" size={14} /> {range || "No expenses yet"}</span>
+            <span><Icon name="users" size={14} /> {people.length} {people.length === 1 ? "person" : "people"}</span>
+            <span><Icon name="receipt" size={14} /> {expenses.length} expense{expenses.length === 1 ? "" : "s"}</span>
+            <span><Icon name="wallet" size={14} /> {money(allTotal)} total</span>
+          </div>
         </div>
-        <div className="row">
-          <button className="btn btn-ghost btn-sm" onClick={load} disabled={refreshing}>{refreshing ? "Refreshing…" : "↻ Refresh"}</button>
-          <button className="btn btn-ghost btn-sm" onClick={exportTrip} disabled={exporting}>{exporting ? "Exporting…" : "⬇ Export trip"}</button>
-          {isOwner && (locked ? (
-            <button className="btn btn-secondary btn-sm" onClick={toggleLock}>🔓 Unlock trip</button>
-          ) : (
-            <>
-              <button className="btn btn-ghost btn-sm" onClick={rename}>Rename</button>
-              <button className="btn btn-secondary btn-sm" onClick={toggleLock}>🔒 Lock trip</button>
-              <button className="btn btn-danger btn-sm" onClick={remove}>Delete trip</button>
-            </>
-          ))}
+        <div className="page-actions">
+          <button className="btn btn-secondary btn-icon" onClick={load} disabled={refreshing} aria-label="Refresh" title="Refresh">
+            {refreshing ? <span className="spinner" /> : <Icon name="refresh" size={16} />}
+          </button>
+          <button className="btn btn-secondary" onClick={exportTrip} disabled={exporting}>
+            <Icon name="download" size={16} /> {exporting ? "Exporting…" : "Export trip"}
+          </button>
+          {isOwner && (
+            <Menu label="Trip actions" trigger={(p) => (
+              <button {...p} className="btn btn-secondary btn-icon" aria-label="Trip actions" title="Trip actions"><Icon name="more" /></button>
+            )}>
+              {(close) => (
+                <>
+                  {!locked && <button role="menuitem" className="menu-item" onClick={() => { close(); setRenaming(true); }}><Icon name="edit" /> Rename trip</button>}
+                  <button role="menuitem" className="menu-item" onClick={() => { close(); toggleLock(); }}>
+                    <Icon name={locked ? "unlock" : "lock"} /> {locked ? "Unlock trip" : "Lock trip"}
+                  </button>
+                  <button role="menuitem" className="menu-item" onClick={() => { close(); setTab("sharing"); }}><Icon name="share" /> Manage share links</button>
+                  {!locked && (
+                    <>
+                      <div className="menu-sep" />
+                      <button role="menuitem" className="menu-item danger" onClick={() => { close(); remove(); }}><Icon name="trash" /> Delete trip</button>
+                    </>
+                  )}
+                </>
+              )}
+            </Menu>
+          )}
+          {canEdit && people.length > 0 && (
+            <button className="btn btn-primary" onClick={() => setAdding(true)}><Icon name="plus" size={16} /> Add expense</button>
+          )}
         </div>
       </div>
 
-      {notice && <div className={`toast ${notice.kind === "ok" ? "toast-ok" : "toast-error"}`}>{notice.text}</div>}
-
       {locked && (
         <div className="alert alert-locked" role="status">
-          {isOwner
-            ? "🔒 This trip is locked. Nobody, including you, can add, edit or delete anything until you unlock it. Viewing and export still work."
-            : "🔒 This trip has been closed by the admin. You can view expenses but cannot make changes."}
+          <Icon name="lock" />
+          <div className="alert-body">
+            {isOwner ? (
+              <><strong>This trip is locked.</strong> Nobody, including you, can add, edit or delete anything until you unlock it. Viewing and export still work.</>
+            ) : (
+              <><strong>Trip closed.</strong> This trip has been closed by the admin. You can view expenses but cannot make changes.</>
+            )}
+          </div>
+          {isOwner && <button className="btn btn-secondary btn-sm" onClick={toggleLock}><Icon name="unlock" size={14} /> Unlock trip</button>}
         </div>
       )}
       {!isOwner && !locked && (
         readonlyLink ? (
-          <div className="alert alert-info" role="status">👁 You have readonly access to this trip.</div>
+          <Alert kind="info" icon="eye" role="status"><strong>Readonly access.</strong> You have readonly access to this trip.</Alert>
         ) : (
-          <div className="alert alert-info">
-            You&apos;re adding expenses to <strong>{trip.name}</strong> through a shared link. No sign-in needed. You can
-            add and edit expenses; only the trip owner can delete entries.
-          </div>
+          <Alert kind="info" icon="link">
+            You&apos;re adding expenses to <strong>{trip.name}</strong> through a shared link. No sign-in needed. You can add and
+            edit expenses; only the trip owner can delete entries.
+          </Alert>
         )
       )}
 
-      {isOwner && <SharePanel trip={trip} links={data.links} api={api} onChange={(links) => patch({ links })} onError={flash} />}
+      <div>
+        <div className="tabs" role="tablist" aria-label="Trip sections" onKeyDown={onTabKey}>
+          {tabs.map((t) => (
+            <button
+              key={t.id} id={`tab-${t.id}`} role="tab" className="tab" aria-selected={activeTab === t.id}
+              aria-controls={`panel-${t.id}`} tabIndex={activeTab === t.id ? 0 : -1} onClick={() => setTab(t.id)}
+            >
+              <Icon name={t.icon} size={16} /> {t.label}
+              {t.count !== undefined && <span className="count">{t.count}</span>}
+            </button>
+          ))}
+        </div>
 
-      <div className="columns">
-        <div className="stack-lg">
-          {canEdit && (
-            <section className="card">
-              <h2>Add expense</h2>
-              <ExpenseForm people={people} onSubmit={actions.addExpense} />
+        <div role="tabpanel" id={`panel-${activeTab}`} aria-labelledby={`tab-${activeTab}`} className="stack-lg">
+          {activeTab === "overview" && (
+            <>
+              <div className="stat-grid">
+                <StatCard label={filterDate ? `Spent on ${prettyDate(filterDate)}` : "Total spent"} value={money(total)} icon="wallet" tone="primary"
+                  sub={filterDate ? `${money(allTotal)} all time` : range || "No expenses yet"} />
+                <StatCard label="Expenses" value={filtered.length} icon="receipt" sub={filterDate ? `${expenses.length} all time` : "Recorded on this trip"} />
+                <StatCard label="Per person (avg)" value={people.length ? money(allTotal / people.length) : "—"} icon="users" sub={`${people.length} participants`} />
+                <StatCard label="Outstanding" value={money(outstanding)} icon="scale" tone={outstanding ? "warning" : "success"}
+                  sub={settlements.length ? `${settlements.length} payment${settlements.length === 1 ? "" : "s"} to settle` : "Everyone is settled"} />
+              </div>
+
+              <Summary people={people} expenses={filtered} header={<DateFilter value={filterDate} onChange={setFilterDate} />} />
+
+              {expenses.length > 0 && (
+                <div className="two-col">
+                  <section className="card">
+                    <div className="card-header"><div><h2>Spending over time</h2><p>Total expenses per {series.length && series[0].key.length === 7 ? "month" : "day"}.</p></div></div>
+                    <BarChart data={series} label="Spending over time" />
+                  </section>
+                  <section className="card">
+                    <div className="card-header"><div><h2>Who paid</h2><p>Amount paid by each person.</p></div></div>
+                    <HBarList
+                      items={people.map((p) => ({ key: p.id, label: p.name, value: totals[p.id].paid / 100, note: allTotal ? `${Math.round((totals[p.id].paid / 100 / allTotal) * 100)}%` : "" }))
+                        .sort((a, b) => b.value - a.value)}
+                    />
+                  </section>
+                </div>
+              )}
+            </>
+          )}
+
+          {activeTab === "expenses" && (
+            <section className="card card-flush" aria-label="Expenses">
+              <div className="list-head">
+                <div className="input-group" style={{ flex: "1 1 220px", maxWidth: 360 }}>
+                  <Icon name="search" size={16} />
+                  <input type="search" placeholder="Search expenses or payer…" aria-label="Search expenses" value={query} onChange={(e) => setQuery(e.target.value)} />
+                </div>
+                <DateFilter value={filterDate} onChange={setFilterDate} />
+              </div>
+              {visible.length ? (
+                <ExpenseList
+                  people={people} expenses={visible} canEdit={canEdit} canDelete={canDelete} showSource={isOwner}
+                  onEdit={setEditing} onRemove={actions.removeExpense}
+                />
+              ) : (
+                <EmptyState
+                  icon="receipt" title={expenses.length ? "No matching expenses" : "No expenses yet"}
+                  actions={!expenses.length && canEdit && people.length > 0 && <button className="btn btn-primary" onClick={() => setAdding(true)}><Icon name="plus" size={16} /> Add expense</button>}
+                >
+                  {expenses.length ? "Try a different search or date." : people.length ? (canEdit ? "Record the first expense of the trip." : "Nothing has been recorded yet.") : "Add participants first, then record expenses."}
+                </EmptyState>
+              )}
+              {visible.length > 0 && (
+                <div className="list-foot">
+                  <span>{visible.length} expense{visible.length === 1 ? "" : "s"}{filterDate ? ` on ${prettyDate(filterDate)}` : ""}</span>
+                  <span className="strong tabular">{money(visible.reduce((s, e) => s + e.amount, 0))}</span>
+                </div>
+              )}
             </section>
           )}
-          <section className="card">
-            <h2>People</h2>
+
+          {activeTab === "people" && (
             <People
               people={people} expenses={expenses} canAdd={canEdit} canManage={canDelete}
               onAdd={actions.addPerson} onRemove={actions.removePerson}
             />
-          </section>
-        </div>
+          )}
 
-        <div className="stack-lg">
-          <section className="card">
-            <div className="row between wrap">
-              <h2>Balances</h2>
-              <div className="segmented small">
-                <button className={filterDate === null ? "active" : ""} onClick={() => setFilterDate(null)}>All time</button>
-                <button className={filterDate === todayISO() ? "active" : ""} onClick={() => setFilterDate(todayISO())}>Today</button>
-                <input type="date" className="date-pill" value={filterDate || ""} onChange={(e) => setFilterDate(e.target.value || null)} />
-              </div>
-            </div>
-            <div className="stats">
-              <div className="stat">
-                <span className="stat-label">{filterDate ? prettyDate(filterDate) : "All time"}</span>
-                <span className="stat-value">{money(total)}</span>
-              </div>
-              <div className="stat">
-                <span className="stat-label">Expenses</span>
-                <span className="stat-value">{filtered.length}</span>
-              </div>
-            </div>
-            <Summary people={people} expenses={filtered} />
-          </section>
+          {activeTab === "sharing" && isOwner && (
+            <SharePanel trip={trip} links={data.links} api={api} onChange={(links) => patch({ links })} />
+          )}
 
-          <section className="card">
-            <h2>Expenses</h2>
-            <ExpenseList
-              people={people} expenses={filtered} canEdit={canEdit} canDelete={canDelete} showSource={isOwner}
-              onEdit={setEditing} onRemove={actions.removeExpense}
-            />
-          </section>
+          {activeTab === "settings" && isOwner && (
+            <>
+              <section className="card">
+                <div className="card-header"><div><h2>Trip settings</h2><p>Manage this trip&apos;s details and access.</p></div></div>
+                <div className="settings-row">
+                  <div className="settings-text"><strong>Trip name</strong><p>{trip.name}</p></div>
+                  <button className="btn btn-secondary" onClick={() => setRenaming(true)} disabled={locked}><Icon name="edit" size={16} /> Rename</button>
+                </div>
+                <div className="settings-row">
+                  <div className="settings-text">
+                    <strong>Trip status</strong>
+                    <p>{locked
+                      ? `Locked${trip.locked_at ? ` on ${new Date(trip.locked_at).toLocaleString("en-IN", { dateStyle: "medium", timeStyle: "short" })}` : ""}. Everyone has view-only access.`
+                      : "Open. People with Editable links can add and edit expenses."}</p>
+                  </div>
+                  <button className="btn btn-secondary" onClick={toggleLock}>
+                    <Icon name={locked ? "unlock" : "lock"} size={16} /> {locked ? "Unlock trip" : "Lock trip"}
+                  </button>
+                </div>
+                <div className="settings-row">
+                  <div className="settings-text"><strong>Export</strong><p>Download every person and expense as a file you can import later.</p></div>
+                  <button className="btn btn-secondary" onClick={exportTrip} disabled={exporting}><Icon name="download" size={16} /> Export trip</button>
+                </div>
+              </section>
+              <section className="card danger-zone">
+                <div className="settings-row">
+                  <div className="settings-text">
+                    <strong className="text-neg">Delete trip</strong>
+                    <p>{locked ? "Unlock the trip before deleting it." : "Permanently delete this trip, its people, expenses and share links."}</p>
+                  </div>
+                  <button className="btn btn-danger" onClick={remove} disabled={locked}><Icon name="trash" size={16} /> Delete trip</button>
+                </div>
+              </section>
+            </>
+          )}
         </div>
       </div>
 
-      {editing && canEdit && (
-        <div className="modal-backdrop" onMouseDown={(ev) => ev.target === ev.currentTarget && setEditing(null)}>
-          <section className="card modal" role="dialog" aria-modal="true" aria-labelledby="edit-expense-title">
-            <h2 id="edit-expense-title">Edit expense</h2>
-            <ExpenseForm
-              key={editing.id} people={people} initial={editing}
-              onSubmit={(e) => actions.updateExpense(editing.id, e)} onCancel={() => setEditing(null)}
-            />
-          </section>
-        </div>
+      {adding && canEdit && (
+        <Modal title="Add expense" description={`Record a payment for ${trip.name}.`} onClose={() => setAdding(false)}>
+          <ExpenseForm people={people} onSubmit={actions.addExpense} onCancel={() => setAdding(false)} />
+        </Modal>
       )}
+      {editing && canEdit && (
+        <Modal title="Edit expense" onClose={() => setEditing(null)}>
+          <ExpenseForm
+            key={editing.id} people={people} initial={editing}
+            onSubmit={(e) => actions.updateExpense(editing.id, e)} onCancel={() => setEditing(null)}
+          />
+        </Modal>
+      )}
+      {renaming && !locked && <RenameModal name={trip.name} onSave={actions.rename} onClose={() => setRenaming(false)} />}
     </div>
   );
 }

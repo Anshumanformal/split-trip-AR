@@ -4,6 +4,7 @@ import { Suspense, useMemo } from "react";
 import { useSearchParams } from "next/navigation";
 import TripView from "@/components/TripView";
 import ConfigMissing from "@/components/ConfigMissing";
+import { EmptyState } from "@/components/ui/Primitives";
 import { publicApi } from "@/lib/tripApi";
 import { isConfigured } from "@/lib/supabase";
 
@@ -13,7 +14,7 @@ function SharedTrip() {
   const api = useMemo(() => (token ? publicApi(token) : null), [token]);
 
   if (!isConfigured) return <ConfigMissing />;
-  if (!api) return <p className="alert alert-error">This link is missing its trip code.</p>;
+  if (!api) return <div className="card narrow"><EmptyState icon="link" title="Can't open this trip">This link is missing its trip code.</EmptyState></div>;
   return <TripView api={api} />;
 }
 

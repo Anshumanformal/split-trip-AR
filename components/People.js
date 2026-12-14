@@ -1,11 +1,18 @@
 "use client";
 
 import { useState } from "react";
+import { computeTotals } from "@/lib/calc";
+import { money } from "@/lib/format";
+import Icon from "./ui/Icon";
+import { useConfirm } from "./ui/Confirm";
+import { Avatar, EmptyState } from "./ui/Primitives";
 
 export default function People({ people, expenses, canAdd = true, canManage, onAdd, onRemove }) {
+  const confirm = useConfirm();
   const [name, setName] = useState("");
   const [error, setError] = useState("");
   const [busy, setBusy] = useState(false);
+  const totals = computeTotals(people, expenses);
 
   async function submit(ev) {
     ev.preventDefault();
@@ -28,7 +35,8 @@ export default function People({ people, expenses, canAdd = true, canManage, onA
     if (expenses.some((e) => e.paidBy === p.id || e.splitAmong.includes(p.id))) {
       return setError(`${p.name} is part of some expenses. Delete those expenses first.`);
     }
-    if (!confirm(`Remove ${p.name} from this trip?`)) return;
+    const ok = await confirm({ title: `Remove ${p.name}?`, message: `${p.name} will be removed from this trip.`, tone: "danger", icon: "user", confirmLabel: "Remove" });
+    if (!ok) return;
     try {
       await onRemove(p.id);
     } catch (e) {
@@ -37,27 +45,45 @@ export default function People({ people, expenses, canAdd = true, canManage, onA
   }
 
   return (
-    <div className="stack">
+    <div className="card card-flush">
+      <div className="list-head">
+        <div>
+          <h2>Participants</h2>
+          <p className="muted small">{people.length} {people.length === 1 ? "person" : "people"} on this trip</p>
+        </div>
+        {canAdd && (
+          <form onSubmit={submit} className="row" style={{ flex: "1 1 280px", maxWidth: 420 }}>
+            <input className="grow" aria-label="Person's name" placeholder="Add a person (e.g. your name)" maxLength={40} value={name} onChange={(e) => { setName(e.target.value); setError(""); }} />
+            <button className="btn btn-secondary" disabled={busy || !name.trim()}><Icon name="userPlus" size={16} /> Add</button>
+          </form>
+        )}
+      </div>
+      {error && <div style={{ padding: "var(--space-3) var(--space-5) 0" }}><div className="alert alert-error" role="alert"><Icon name="alert" /><div className="alert-body">{error}</div></div></div>}
       {people.length ? (
-        <ul className="chips">
-          {people.map((p) => (
-            <li key={p.id} className="chip">
-              <span className="avatar">{p.name.slice(0, 1).toUpperCase()}</span>
-              {p.name}
-              {canManage && <button className="chip-x" title={`Remove ${p.name}`} onClick={() => remove(p)}>×</button>}
-            </li>
-          ))}
+        <ul className="people-list">
+          {people.map((p) => {
+            const t = totals[p.id];
+            return (
+              <li key={p.id}>
+                <Avatar name={p.name} size="lg" />
+                <div className="grow">
+                  <div className="strong">{p.name}</div>
+                  <div className="xs muted tabular">Paid {money(t.paid / 100)} · Share {money(t.share / 100)}</div>
+                </div>
+                {canManage && (
+                  <button className="icon-btn danger" title={`Remove ${p.name}`} aria-label={`Remove ${p.name}`} onClick={() => remove(p)}>
+                    <Icon name="x" size={16} />
+                  </button>
+                )}
+              </li>
+            );
+          })}
         </ul>
       ) : (
-        <p className="empty">No one here yet.{canAdd && " Add everyone who shares expenses on this trip."}</p>
+        <EmptyState icon="users" title="No one here yet">
+          {canAdd ? "Add everyone who shares expenses on this trip." : "The trip owner hasn't added anyone yet."}
+        </EmptyState>
       )}
-      {canAdd && (
-        <form onSubmit={submit} className="row">
-          <input className="grow" placeholder="Add a person (e.g. your name)" maxLength={40} value={name} onChange={(e) => setName(e.target.value)} />
-          <button className="btn btn-secondary" disabled={busy || !name.trim()}>Add</button>
-        </form>
-      )}
-      {error && <p className="alert alert-error">{error}</p>}
     </div>
   );
 }

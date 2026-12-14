@@ -2,6 +2,10 @@
 
 import { useState } from "react";
 import { shareUrl } from "@/lib/supabase";
+import Icon from "./ui/Icon";
+import { useConfirm } from "./ui/Confirm";
+import { useToast } from "./ui/Toast";
+import { Alert, EmptyState, PermissionBadge } from "./ui/Primitives";
 
 const LABEL = { editable: "Editable", readonly: "Readonly" };
 
@@ -23,95 +27,137 @@ function LinkRow({ trip, link, busy, onPermission, onRevoke }) {
   }
 
   return (
-    <li className="share-link">
-      <div className="row between wrap">
-        <span className={`badge ${link.permission === "editable" ? "badge-pos" : ""}`}>
-          {link.permission === "editable" ? "✏️ Editable" : "👁 Readonly"}
-        </span>
+    <li className="share-link" data-permission={link.permission}>
+      <div className="share-link-head">
+        <div className="row wrap">
+          <PermissionBadge permission={link.permission} />
+          {trip.is_locked && link.permission === "editable" && <span className="badge"><Icon name="lock" size={11} /> view-only while locked</span>}
+          <span className="xs muted">Created {new Date(link.created_at).toLocaleDateString("en-IN", { day: "numeric", month: "short", year: "numeric" })}</span>
+        </div>
         <div className="row">
           <select
-            aria-label="Link permission" value={link.permission} disabled={busy}
-            onChange={(e) => onPermission(link, e.target.value)}
+            className="select-sm" aria-label="Link permission" value={link.permission} disabled={busy}
+            onChange={(e) => onPermission(link, e.target.value)} style={{ width: "auto" }}
           >
             <option value="readonly">Readonly</option>
             <option value="editable">Editable</option>
           </select>
-          <button className="btn btn-ghost btn-sm" disabled={busy} onClick={() => onRevoke(link)}>Revoke</button>
+          <button className="btn btn-danger-outline btn-sm" disabled={busy} onClick={() => onRevoke(link)}>Revoke</button>
         </div>
       </div>
-      <div className="row">
-        <input className="grow mono" readOnly value={url} aria-label={`${LABEL[link.permission]} link`} onFocus={(e) => e.target.select()} />
-        <button className="btn btn-primary" onClick={copy}>{copied ? "Copied!" : "Copy"}</button>
-        <a className="btn btn-secondary btn-sm" target="_blank" rel="noreferrer" title="Share on WhatsApp"
-          href={`https://wa.me/?text=${encodeURIComponent(message)}`}>WhatsApp</a>
+      <div className="share-link-url">
+        <input className="grow" readOnly value={url} aria-label={`${LABEL[link.permission]} link`} onFocus={(e) => e.target.select()} />
+        <button className="btn btn-primary" onClick={copy} aria-live="polite">
+          <Icon name={copied ? "check" : "copy"} size={16} /> {copied ? "Copied!" : "Copy"}
+        </button>
+        <a className="btn btn-secondary" target="_blank" rel="noreferrer" title="Share on WhatsApp"
+          href={`https://wa.me/?text=${encodeURIComponent(message)}`}><Icon name="message" size={16} /> WhatsApp</a>
       </div>
     </li>
   );
 }
 
-export default function SharePanel({ trip, links, api, onChange, onError }) {
+export default function SharePanel({ trip, links, api, onChange }) {
+  const confirm = useConfirm();
+  const toast = useToast();
   const [permission, setPermission] = useState("readonly"); // safest default
   const [busy, setBusy] = useState(false);
 
-  async function run(fn) {
+  async function run(fn, ok) {
     setBusy(true);
     try {
       await fn();
+      if (ok) toast(ok);
     } catch (e) {
-      onError(e.message);
+      toast(e.message, "error");
     } finally {
       setBusy(false);
     }
   }
 
-  const create = () => run(async () => onChange([...links, await api.createLink(permission)]));
+  const create = () => run(async () => onChange([...links, await api.createLink(permission)]), `${LABEL[permission]} link created.`);
 
-  const changePermission = (link, next) => {
+  const changePermission = async (link, next) => {
     if (next === link.permission) return;
-    if (next === "editable" && !confirm("Allow everyone with this link to add and edit expenses?")) return;
+    if (next === "editable") {
+      const ok = await confirm({
+        title: "Make this link editable?", icon: "edit", tone: "warning", confirmLabel: "Make editable",
+        message: "Everyone who has this link will be able to add people and add or edit expenses.",
+      });
+      if (!ok) return;
+    }
     run(async () => {
       const updated = await api.setLinkPermission(link.id, next);
       onChange(links.map((l) => (l.id === link.id ? updated : l)));
-    });
+    }, `Link is now ${LABEL[next]}.`);
   };
 
-  const revoke = (link) => {
-    if (!confirm(`Revoke this ${LABEL[link.permission]} link? It will stop working for everyone who has it.`)) return;
+  const revoke = async (link) => {
+    const ok = await confirm({
+      title: `Revoke this ${LABEL[link.permission]} link?`, tone: "danger", icon: "link", confirmLabel: "Revoke link",
+      message: "It will stop working immediately for everyone who has it. This can't be undone, but you can create a new link.",
+    });
+    if (!ok) return;
     run(async () => {
       await api.revokeLink(link.id);
       onChange(links.filter((l) => l.id !== link.id));
-    });
+    }, "Link revoked.");
   };
 
   return (
-    <div className="card share">
-      <div>
-        <h2>Share links</h2>
-        <p className="muted small">
-          No sign-in needed. <strong>Readonly</strong> links can only view; <strong>Editable</strong> links can also add
-          people and add or edit expenses.
-        </p>
-      </div>
-      {trip.is_locked && (
-        <p className="alert">The trip is locked, so every link is view-only until you unlock it.</p>
-      )}
-      {links.length ? (
-        <ul className="share-links">
-          {links.map((l) => (
-            <LinkRow key={l.id} trip={trip} link={l} busy={busy} onPermission={changePermission} onRevoke={revoke} />
-          ))}
-        </ul>
-      ) : (
-        <p className="muted small">No active links. Create one to share this trip.</p>
-      )}
-      <div className="row wrap">
-        <label className="muted small" htmlFor="new-link-permission">New link access</label>
-        <select id="new-link-permission" value={permission} onChange={(e) => setPermission(e.target.value)} disabled={busy}>
-          <option value="readonly">Readonly</option>
-          <option value="editable">Editable</option>
-        </select>
-        <button className="btn btn-secondary btn-sm" onClick={create} disabled={busy}>+ Create link</button>
-      </div>
+    <div className="stack-lg">
+      <section className="card" aria-labelledby="new-link-title">
+        <div className="card-header">
+          <div>
+            <h2 id="new-link-title">Create a share link</h2>
+            <p>Friends open the link in a browser. No sign-in needed.</p>
+          </div>
+        </div>
+        <fieldset className="perm-options" style={{ border: 0, padding: 0, margin: 0 }} disabled={busy}>
+          <legend className="sr-only">New link access</legend>
+          <label className="perm-option">
+            <input type="radio" name="new-link-permission" value="readonly" checked={permission === "readonly"} onChange={() => setPermission("readonly")} />
+            <div>
+              <strong><Icon name="eye" size={16} /> Readonly <span className="badge">Default</span></strong>
+              <span>Can view expenses, balances and settle-up. Can&apos;t change anything.</span>
+            </div>
+          </label>
+          <label className="perm-option">
+            <input type="radio" name="new-link-permission" value="editable" checked={permission === "editable"} onChange={() => setPermission("editable")} />
+            <div>
+              <strong><Icon name="edit" size={16} /> Editable</strong>
+              <span>Can also add people and add or edit expenses. Only you can delete.</span>
+            </div>
+          </label>
+        </fieldset>
+        <div className="row end" style={{ marginTop: "var(--space-4)" }}>
+          <button className="btn btn-primary" onClick={create} disabled={busy}><Icon name="plus" size={16} /> Create {LABEL[permission].toLowerCase()} link</button>
+        </div>
+      </section>
+
+      <section className="card" aria-labelledby="links-title">
+        <div className="card-header">
+          <div>
+            <h2 id="links-title">Active links</h2>
+            <p>Change a link&apos;s access or revoke it at any time.</p>
+          </div>
+          <span className="badge">{links.length} active</span>
+        </div>
+        {trip.is_locked && (
+          <div style={{ marginBottom: "var(--space-4)" }}>
+            <Alert kind="warning" icon="lock">The trip is locked, so every link is view-only until you unlock it.</Alert>
+          </div>
+        )}
+        {links.length ? (
+          <ul className="share-links">
+            {links.map((l) => (
+              <LinkRow key={l.id} trip={trip} link={l} busy={busy} onPermission={changePermission} onRevoke={revoke} />
+            ))}
+          </ul>
+        ) : (
+          <EmptyState icon="link" title="No active links">Create one above to share this trip.</EmptyState>
+        )}
+      </section>
     </div>
   );
 }

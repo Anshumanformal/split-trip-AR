@@ -197,6 +197,12 @@ export default function AuthForms({ initialView = "signin", onRecoveringChange }
   return (
     <div className="card auth-card">
       {(view === "signin" || view === "signup") && (
+        <div style={{ marginBottom: "var(--space-5)" }}>
+          <h2>{view === "signin" ? "Welcome back" : "Create your account"}</h2>
+          <p className="muted small">{view === "signin" ? "Sign in to manage your trips." : "Start splitting trip expenses in seconds."}</p>
+        </div>
+      )}
+      {(view === "signin" || view === "signup") && (
         <div className="segmented">
           <button type="button" className={view === "signin" ? "active" : ""} onClick={() => go("signin")}>Sign in</button>
           <button type="button" className={view === "signup" ? "active" : ""} onClick={() => go("signup")}>Sign up</button>
@@ -212,7 +218,7 @@ export default function AuthForms({ initialView = "signin", onRecoveringChange }
           </label>
           <button className="btn btn-primary" disabled={busy || locked}>{busy ? "Signing in…" : "Sign in"}</button>
           {/* Forgot password is disabled for now — the flow below is kept for later. */}
-          <button type="button" className="btn-link" onClick={() => { /* go("forgot") */ }}>Forgot password?</button>
+          <button type="button" className="btn-link small" style={{ alignSelf: "center" }} onClick={() => { /* go("forgot") */ }}>Forgot password?</button>
         </form>
       )}
 

@@ -8,12 +8,25 @@ A simple Next.js app for splitting trip expenses.
 - The owner can change a link's permission or **revoke** it any time; revoked links stop working for good.
 - Expenses can be split **equally** (among selected people) or by **exact amounts**.
 - See per person: **paid, share, and net (gets back / owes)** — for all time, **today**, or any date — plus suggested **settle-up** payments.
-- Owner can **edit expenses** (✏️ — amount, description, date, payer, split), rename/delete trips and delete expenses/people.
+- Owner can **edit expenses** (amount, description, date, payer, split), rename/delete trips and delete expenses/people.
 - **Lock trip** (owner): once everything is settled, lock the trip to make it read-only for everyone — including the owner and Editable links. Viewing, balances and export keep working. **Unlock** restores each link's own permission.
 
 Built with Next.js (static export), plain CSS, and Supabase (Postgres + Auth).
 
-- **Export trip** (⬇ on the trip page) downloads a portable `.json` file. **Import trip** (dashboard) previews it and creates a brand-new trip in your account — nothing existing is changed.
+- **Export trip** (on the trip page) downloads a portable `.json` file. **Import trip** (dashboard) previews it and creates a brand-new trip in your account — nothing existing is changed.
+
+## UI
+
+- **Design system** in `app/globals.css`: design tokens (colours, type, spacing, radii, shadows, motion) with light and dark themes. Components share these classes instead of page-specific CSS.
+- **Reusable primitives** in `components/ui/`: icons, modal, confirm dialog, toasts, dropdown menu, theme provider, badges, stat cards, empty states and skeletons.
+- **App shell** (`components/AppShell.js`): a collapsible sidebar (a drawer on mobile), a top bar with breadcrumbs, theme switcher and account menu. Share-link pages use a minimal public header.
+- **Pages:**
+  - **Dashboard:** totals, spending trend, spend by trip, recent trips and recent activity.
+  - **My Trips:** search, a status filter and sorting.
+  - **Trip:** tabs for Overview, Expenses, Participants, Sharing and Settings.
+  - **Profile & Settings:** account details, theme and sign out.
+- **Theme:** Light, Dark or System, remembered per device. Animations respect reduced-motion settings.
+- Not shown because the data model doesn't have them: trip destinations or dates (the expense date range is shown instead), categories, archived trips and notifications.
 
 ## 1. Set up Supabase (free)
 
