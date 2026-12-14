@@ -18,6 +18,9 @@ import { money, todayISO, prettyDate } from "@/lib/format";
 import { buildTripExport, tripFileName } from "@/lib/tripFile";
 import { computeTotals, computeSettlements, isPayment, spendingOnly } from "@/lib/calc";
 
+// Load errors meaning this page can no longer be used to make changes (share link revoked, trip deleted).
+const ACCESS_LOST = /invalid or has been revoked|has been revoked|link is invalid|trip not found/i;
+
 function dateRange(expenses) {
   if (!expenses.length) return null;
   const d = expenses.map((e) => e.date).sort();
@@ -89,6 +92,7 @@ export default function TripView({ api, onDeleted, initialNotice = null, onLoade
   const confirm = useConfirm();
   const [data, setData] = useState(null);
   const [loadError, setLoadError] = useState("");
+  const [accessLost, setAccessLost] = useState(""); // set when a reload shows the link/trip is gone
   const [refreshing, setRefreshing] = useState(false);
   const [filterDate, setFilterDate] = useState(null); // null = all time
   const [query, setQuery] = useState("");
@@ -109,17 +113,34 @@ export default function TripView({ api, onDeleted, initialNotice = null, onLoade
     return () => window.removeEventListener("beforeunload", onUnload);
   }, []);
 
-  const load = useCallback(async () => {
+  // Loads can overlap (tab focus, Refresh, Export, Report, reload after a failed save) and finish
+  // out of order. Only the newest load is applied, and only if no local write finished after it started
+  // (its response could predate that write). writeVersion is bumped around every successful write.
+  const loadSeq = useRef(0);
+  const writeVersion = useRef(0);
+  const fetchLatest = useCallback(async () => {
+    const seq = ++loadSeq.current;
+    const startedAt = writeVersion.current;
     setRefreshing(true);
     try {
-      setData(await api.load());
-      setLoadError("");
+      const fresh = await api.load();
+      if (seq === loadSeq.current && startedAt === writeVersion.current) {
+        setData(fresh);
+        setLoadError("");
+        setAccessLost("");
+      }
+      return fresh;
     } catch (e) {
-      setLoadError(e.message);
+      if (seq === loadSeq.current) {
+        setLoadError(e.message);
+        if (ACCESS_LOST.test(e.message)) setAccessLost(e.message);
+      }
+      throw e;
     } finally {
-      setRefreshing(false);
+      if (seq === loadSeq.current) setRefreshing(false);
     }
   }, [api]);
+  const load = useCallback(() => fetchLatest().catch(() => null), [fetchLatest]);
 
   useEffect(() => {
     load();
@@ -140,6 +161,25 @@ export default function TripView({ api, onDeleted, initialNotice = null, onLoade
     if (data?.trip?.name) onLoaded?.(data.trip.name);
   }, [data?.trip?.name, onLoaded]);
 
+  // UI permissions mirror what the server enforces: the trip lock always wins over link permissions.
+  const isOwner = api.canManage;
+  const locked = Boolean(data?.trip?.is_locked);
+  const readonlyLink = !isOwner && (data?.permission !== "editable" || Boolean(accessLost));
+  const canEdit = Boolean(data) && !locked && !readonlyLink && !accessLost; // add/edit people and expenses
+  const formOpen = adding || Boolean(editing);
+
+  // Edit access can disappear while the add/edit form is open (trip locked, link made readonly or revoked,
+  // noticed on a reload): close the form for real, so it doesn't warn on leave or pop back up later.
+  useEffect(() => {
+    if (!data || canEdit || !formOpen) return;
+    const lostChanges = formDirty.current;
+    setAdding(false);
+    setEditing(null);
+    formDirty.current = false;
+    const why = locked ? "The trip was locked" : accessLost ? "This link no longer works" : "You no longer have edit access";
+    toast(`${why}, so the expense form was closed${lostChanges ? ". Your changes weren't saved." : "."}`, "error");
+  }, [canEdit, formOpen]); // eslint-disable-line react-hooks/exhaustive-deps
+
   const filtered = useMemo(
     () => (data ? (filterDate ? data.expenses.filter((e) => e.date === filterDate) : data.expenses) : []),
     [data, filterDate],
@@ -156,13 +196,7 @@ export default function TripView({ api, onDeleted, initialNotice = null, onLoade
 
   const { trip, people, expenses } = data;
   const patch = (p) => setData((d) => ({ ...d, ...p }));
-
-  // UI permissions mirror what the server enforces: the trip lock always wins over link permissions.
-  const isOwner = api.canManage;
-  const locked = Boolean(trip.is_locked);
-  const readonlyLink = !isOwner && data.permission !== "editable";
-  const canEdit = !locked && !readonlyLink; // add/edit people and expenses
-  const canDelete = isOwner && !locked;
+  const canDelete = isOwner && !locked && !accessLost;
 
   // Spending figures exclude recorded paybacks; balances and settle-up include them.
   const spend = spendingOnly(expenses);
@@ -175,9 +209,13 @@ export default function TripView({ api, onDeleted, initialNotice = null, onLoade
   const autoLocked = locked && !settlements.length && expenses.some(isPayment);
 
   // A rejected write usually means the page is stale (e.g. the trip was just locked): reload it.
+  // Any load that started before a write finished is dropped (see fetchLatest).
   const write = async (fn) => {
+    writeVersion.current++;
     try {
-      return await fn();
+      const result = await fn();
+      writeVersion.current++;
+      return result;
     } catch (e) {
       load();
       throw e;
@@ -193,14 +231,35 @@ export default function TripView({ api, onDeleted, initialNotice = null, onLoade
 
   const closeForms = () => { setAdding(false); setEditing(null); formDirty.current = false; };
 
+  // An Undo that locks the trip closes the add/edit form: ask first if it has unsaved changes.
+  const okToCloseForm = async () => !formDirty.current || confirm({
+    title: "Discard changes?", icon: "alert", tone: "warning", confirmLabel: "Discard and undo", cancelLabel: "Keep editing",
+    message: "Undoing this locks the trip, which closes the expense form. Your unsaved changes in it will be lost.",
+  });
+  // Would recording this payment settle everyone (so the server locks the trip)?
+  const wouldSettle = (from, to, amt) => {
+    const d = latest.current;
+    const pay = { paidBy: from, splitAmong: [to], amount: amt / 100, shares: null, kind: "settlement" };
+    return !computeSettlements(computeTotals(d.people, [...d.expenses, pay])).length;
+  };
+
   // Admin only. The server records the payment and, once everyone is settled, locks the trip (one transaction).
-  async function markPaid(s) {
+  // relock: undoing an Unmark that reopened a manually locked trip locks it again.
+  async function markPaid(s, { relock = false } = {}) {
     const res = await api.markPaid(s.from, s.to, s.amt / 100);
     setData((d) => ({ ...d, trip: res.trip, expenses: [...d.expenses, res.expense] }));
-    if (res.trip.is_locked) closeForms();
+    let trip = res.trip;
+    if (trip.is_locked) closeForms();
+    else if (relock) {
+      closeForms();
+      trip = await api.setLocked(true);
+      setData((d) => ({ ...d, trip }));
+    }
     const text = res.trip.is_locked
       ? "All balances are settled. The trip is now locked."
-      : `Marked ${personName(s.from)} → ${personName(s.to)} (${money(s.amt / 100)}) as paid.`;
+      : relock
+        ? `Marked ${personName(s.from)} → ${personName(s.to)} (${money(s.amt / 100)}) as paid. The trip is locked again.`
+        : `Marked ${personName(s.from)} → ${personName(s.to)} (${money(s.amt / 100)}) as paid.`;
     undoable(text, () => unmarkPaid(res.expense));
   }
   // Admin only. Removes a recorded payment; a locked trip is reopened since it's no longer settled.
@@ -208,7 +267,11 @@ export default function TripView({ api, onDeleted, initialNotice = null, onLoade
     const res = await api.unmarkPaid(e.id);
     setData((d) => ({ ...d, trip: res.trip, expenses: d.expenses.filter((x) => x.id !== e.id) }));
     const text = `Payment from ${personName(e.paidBy)} to ${personName(e.splitAmong[0])} unmarked${res.reopened ? ". The trip is open again." : "."}`;
-    undoable(text, () => markPaid({ from: e.paidBy, to: e.splitAmong[0], amt: Math.round(e.amount * 100) }));
+    const s = { from: e.paidBy, to: e.splitAmong[0], amt: Math.round(e.amount * 100) };
+    undoable(text, async () => {
+      if ((res.reopened || wouldSettle(s.from, s.to, s.amt)) && !(await okToCloseForm())) return toast("Undo cancelled.");
+      return markPaid(s, { relock: Boolean(res.reopened) });
+    });
   }
 
   const actions = {
@@ -217,10 +280,13 @@ export default function TripView({ api, onDeleted, initialNotice = null, onLoade
       setPeople((ps) => [...ps, p]);
       if (!isOwner) return toast(`${p.name} added.`);
       undoable(`${p.name} added.`, async () => {
-        // Removing a person also removes their expenses, so undo only while they have none.
-        if (latest.current.expenses.some((e) => e.paidBy === p.id || e.splitAmong.includes(p.id))) {
+        // Only undo while nobody has used them yet. Others may have since added expenses with this
+        // person, so check the latest saved data (the server refuses too, as a last line of defence).
+        const fresh = await fetchLatest();
+        if (fresh.expenses.some((e) => e.paidBy === p.id || e.splitAmong.includes(p.id))) {
           throw new Error(`${p.name} is now part of some expenses, so they can't be removed automatically.`);
         }
+        if (!fresh.people.some((x) => x.id === p.id)) return toast(`${p.name} was already removed.`);
         await api.removePerson(p.id);
         setPeople((ps) => ps.filter((x) => x.id !== p.id));
         toast(`${p.name} removed.`);
@@ -293,7 +359,9 @@ export default function TripView({ api, onDeleted, initialNotice = null, onLoade
 
   async function setLocked(next) {
     if (next) closeForms();
+    writeVersion.current++;
     patch({ trip: await api.setLocked(next) });
+    writeVersion.current++;
   }
 
   async function toggleLock() {
@@ -312,6 +380,7 @@ export default function TripView({ api, onDeleted, initialNotice = null, onLoade
     try {
       await setLocked(next);
       undoable(next ? "Trip locked." : "Trip unlocked.", async () => {
+        if (!next && !(await okToCloseForm())) return toast("Undo cancelled.");
         await setLocked(!next);
         toast(next ? "Trip unlocked again." : "Trip locked again.");
       });
@@ -325,8 +394,7 @@ export default function TripView({ api, onDeleted, initialNotice = null, onLoade
     setExporting(true);
     try {
       // Export the latest saved data, including anything added via the link since the page loaded.
-      const fresh = await api.load();
-      setData(fresh);
+      const fresh = await fetchLatest();
       const blob = new Blob([JSON.stringify(buildTripExport(fresh), null, 2)], { type: "application/json" });
       const url = URL.createObjectURL(blob);
       const a = document.createElement("a");
@@ -346,8 +414,7 @@ export default function TripView({ api, onDeleted, initialNotice = null, onLoade
 
   // Report uses the latest saved data, like export does.
   async function reportData() {
-    const fresh = await api.load();
-    setData(fresh);
+    const fresh = await fetchLatest();
     return { id: fresh.trip.id, name: fresh.trip.name, isLocked: Boolean(fresh.trip.is_locked), people: fresh.people, expenses: fresh.expenses };
   }
 
@@ -458,7 +525,18 @@ export default function TripView({ api, onDeleted, initialNotice = null, onLoade
           {isOwner && <button className="btn btn-secondary btn-sm" onClick={toggleLock}><Icon name="unlock" size={14} /> Unlock trip</button>}
         </div>
       )}
-      {!isOwner && !locked && (
+      {accessLost ? (
+        <Alert kind="error" icon="alert" role="alert">
+          <strong>{isOwner ? "This trip is no longer available." : "This link no longer works."}</strong> {accessLost.replace(/\.$/, "")}.
+          {" "}You can still see the last loaded data, but no changes can be made.{isOwner ? "" : " Ask the trip owner for a new link."}
+        </Alert>
+      ) : loadError && (
+        <Alert kind="warning" icon="alert" role="alert">
+          <strong>Couldn&apos;t refresh this trip.</strong> {loadError} Showing the last loaded data.{" "}
+          <button type="button" className="btn-link" onClick={load} disabled={refreshing}>Try again</button>
+        </Alert>
+      )}
+      {!isOwner && !locked && !accessLost && (
         readonlyLink ? (
           <Alert kind="info" icon="eye" role="status"><strong>Readonly access.</strong> You have readonly access to this trip.</Alert>
         ) : (
@@ -496,8 +574,8 @@ export default function TripView({ api, onDeleted, initialNotice = null, onLoade
 
               <Summary
                 people={people} expenses={filtered} header={<DateFilter value={filterDate} onChange={setFilterDate} />}
-                onMarkPaid={isOwner && !locked && !filterDate ? actions.markPaid : undefined}
-                onUnmarkPaid={isOwner ? actions.unmarkPaid : undefined}
+                onMarkPaid={isOwner && !locked && !accessLost && !filterDate ? actions.markPaid : undefined}
+                onUnmarkPaid={isOwner && !accessLost ? actions.unmarkPaid : undefined}
               />
 
               {spend.length > 0 && (
@@ -529,7 +607,7 @@ export default function TripView({ api, onDeleted, initialNotice = null, onLoade
               </div>
               {visible.length ? (
                 <ExpenseList
-                  people={people} expenses={visible} canEdit={canEdit} canDelete={canDelete} canUnmark={isOwner} showSource={isOwner}
+                  people={people} expenses={visible} canEdit={canEdit} canDelete={canDelete} canUnmark={isOwner && !accessLost} showSource={isOwner}
                   tripLocked={locked}
                   onEdit={setEditing} onRemove={actions.removeExpense}
                 />
@@ -564,7 +642,10 @@ export default function TripView({ api, onDeleted, initialNotice = null, onLoade
           )}
 
           {activeTab === "sharing" && isOwner && (
-            <SharePanel trip={trip} links={data.links} api={api} onChange={(links) => patch({ links })} />
+            <SharePanel
+              trip={trip} links={data.links} api={api}
+              onChange={(fn) => { writeVersion.current++; setData((d) => ({ ...d, links: fn(d.links) })); }}
+            />
           )}
 
           {activeTab === "settings" && isOwner && (

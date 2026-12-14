@@ -93,6 +93,33 @@ test("rejects invalid amounts and dates", () => {
   assert.throws(() => roundTrip(bad((e) => { e.split = { type: "exact", shares: { p1: 100, p2: 100 } }; })), /don't add up/);
 });
 
+test("amounts are checked exactly to the paisa, up to the DB limit", () => {
+  const f = buildTripExport(sampleTrip());
+  const withAmount = (amount) => {
+    const c = structuredClone(f);
+    Object.assign(c.expenses[0], { amount, split: { type: "equal", among: ["p1", "p2"] } });
+    return c;
+  };
+  for (const amount of [1234567890.12, 9999999999.99, 0.01, 0.3]) {
+    assert.doesNotThrow(() => roundTrip(withAmount(amount)), `accepts ${amount}`);
+  }
+  for (const amount of [0.1 + 0.2, 1e10, 12.345, NaN, Infinity]) {
+    assert.throws(() => roundTrip(withAmount(amount)), /invalid amount/, `rejects ${amount}`);
+  }
+  const shares = structuredClone(f);
+  shares.expenses[0].split = { type: "exact", shares: { p1: 0.1 + 0.2, p2: 299.7 } };
+  assert.throws(() => roundTrip(shares), /invalid split amount/);
+});
+
+test("rejects equal splits that list a person twice", () => {
+  const c = buildTripExport(sampleTrip());
+  c.expenses[0].split = { type: "equal", among: ["p1", "p2", "p1"] };
+  assert.throws(() => roundTrip(c), /Expense #1: the split lists the same person more than once/);
+  const unknown = buildTripExport(sampleTrip());
+  unknown.expenses[0].split = { type: "exact", shares: { p1: 100, ghost: 200 } };
+  assert.throws(() => roundTrip(unknown), /isn't in the people list/);
+});
+
 test("rejects expenses referencing missing people and duplicate people", () => {
   const f = buildTripExport(sampleTrip());
   const c1 = structuredClone(f);
@@ -113,7 +140,10 @@ test("rejects files over the size limits", () => {
 });
 
 test("builds a safe file name", () => {
-  assert.equal(tripFileName("Goa / Trip 2026!", new Date("2026-12-14T00:00:00Z")), "splittripar-goa-trip-2026-2026-12-14.json");
+  assert.equal(tripFileName("Goa / Trip 2026!", new Date(2026, 11, 14, 12)), "splittripar-goa-trip-2026-2026-12-14.json");
+  // Uses the local calendar date, not UTC (e.g. 00:30 or 23:30 local stays on that day).
+  assert.equal(tripFileName("Goa", new Date(2026, 11, 14, 0, 30)), "splittripar-goa-2026-12-14.json");
+  assert.equal(tripFileName("Goa", new Date(2026, 11, 14, 23, 30)), "splittripar-goa-2026-12-14.json");
 });
 
 test("payments round-trip with their kind and aren't counted in the preview total", () => {

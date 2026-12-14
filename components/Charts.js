@@ -36,33 +36,5 @@ export function HBarList({ items, tone }) {
   );
 }
 
-// Buckets expenses by day (short spans) or by month (long spans), filling gaps with zeros.
-export function spendingSeries(expenses, maxBuckets = 12) {
-  if (!expenses.length) return [];
-  const dates = expenses.map((e) => e.date).sort();
-  const first = new Date(dates[0] + "T00:00:00");
-  const last = new Date(dates[dates.length - 1] + "T00:00:00");
-  const days = Math.round((last - first) / 86400000) + 1;
-  const byMonth = days > 31;
-  const keyOf = (iso) => (byMonth ? iso.slice(0, 7) : iso);
-  const sums = {};
-  expenses.forEach((e) => (sums[keyOf(e.date)] = (sums[keyOf(e.date)] || 0) + e.amount));
-
-  const keys = [];
-  const cur = new Date(first);
-  if (byMonth) cur.setDate(1);
-  while (cur <= last) {
-    const iso = new Date(cur.getTime() - cur.getTimezoneOffset() * 60000).toISOString().slice(0, 10);
-    keys.push(keyOf(iso));
-    byMonth ? cur.setMonth(cur.getMonth() + 1) : cur.setDate(cur.getDate() + 1);
-  }
-  return keys.slice(-maxBuckets).map((k) => {
-    const d = new Date((byMonth ? k + "-01" : k) + "T00:00:00");
-    return {
-      key: k,
-      value: Math.round((sums[k] || 0) * 100) / 100,
-      label: byMonth ? d.toLocaleDateString("en-IN", { month: "short" }) : d.toLocaleDateString("en-IN", { day: "numeric", month: "short" }),
-      title: byMonth ? d.toLocaleDateString("en-IN", { month: "long", year: "numeric" }) : d.toLocaleDateString("en-IN", { day: "numeric", month: "long", year: "numeric" }),
-    };
-  });
-}
+// Pure bucketing logic lives in lib/report.js so it can be unit-tested.
+export { spendingSeries } from "@/lib/report";

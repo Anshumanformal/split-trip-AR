@@ -24,9 +24,15 @@ jobs:
           node-version: 22
           cache: npm
       - run: npm ci
+      # <user>.github.io repos are served from the domain root; project repos from /<repo>.
+      - id: basepath
+        env:
+          REPO: ${{ github.event.repository.name }}
+        run: |
+          if [[ "${REPO,,}" == *.github.io ]]; then echo "path=" >> "$GITHUB_OUTPUT"; else echo "path=/$REPO" >> "$GITHUB_OUTPUT"; fi
       - run: npm run build
         env:
-          NEXT_PUBLIC_BASE_PATH: /${{ github.event.repository.name }}
+          NEXT_PUBLIC_BASE_PATH: ${{ steps.basepath.outputs.path }}
           NEXT_PUBLIC_SUPABASE_URL: ${{ vars.NEXT_PUBLIC_SUPABASE_URL || secrets.NEXT_PUBLIC_SUPABASE_URL }}
           NEXT_PUBLIC_SUPABASE_PUBLISHABLE_KEY: ${{ vars.NEXT_PUBLIC_SUPABASE_PUBLISHABLE_KEY || secrets.NEXT_PUBLIC_SUPABASE_PUBLISHABLE_KEY }}
       - run: touch out/.nojekyll

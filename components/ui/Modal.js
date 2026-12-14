@@ -21,11 +21,12 @@ function pushEntry(id) {
   entries.push(id);
 }
 
+// History entries are interchangeable (same URL), so closing any modal, even one below the top,
+// removes the newest entry: the number of modal entries always matches the number of open modals.
 function dropEntry(id) {
   const i = entries.lastIndexOf(id);
   if (i < 0) return;
   entries.splice(i, 1);
-  if (i !== entries.length) return; // not the newest entry: leave it, it's harmless
   pendingBacks++;
   clearTimeout(flushTimer);
   flushTimer = setTimeout(() => {
@@ -47,6 +48,17 @@ function onPopState() {
   top.close();
 }
 
+// Page scrolling is disabled while any modal is open and restored when the last one closes,
+// whatever order they close in.
+let openCount = 0;
+let savedOverflow = "";
+function lockScroll() {
+  if (openCount++ === 0) { savedOverflow = document.body.style.overflow; document.body.style.overflow = "hidden"; }
+}
+function unlockScroll() {
+  if (openCount > 0 && --openCount === 0) document.body.style.overflow = savedOverflow;
+}
+
 const FOCUSABLE = 'a[href],button:not([disabled]),input:not([disabled]),select:not([disabled]),textarea:not([disabled]),[tabindex]:not([tabindex="-1"])';
 
 // Accessible modal: Escape / backdrop / browser Back closes, focus moves in and is trapped, and returns on close.
@@ -64,7 +76,7 @@ export default function Modal({ open = true, title, description, onClose, size, 
     if (!listening) { window.addEventListener("popstate", onPopState); listening = true; }
     pushEntry(self.id);
     const isTop = () => stack[stack.length - 1] === self;
-    const prev = document.activeElement;
+    self.prev = document.activeElement;
     const node = ref.current;
     const first = node?.querySelector("[data-autofocus]") || node?.querySelector(FOCUSABLE);
     first?.focus();
@@ -75,18 +87,25 @@ export default function Modal({ open = true, title, description, onClose, size, 
       const items = [...node.querySelectorAll(FOCUSABLE)];
       if (!items.length) return;
       const [a, b] = [items[0], items[items.length - 1]];
-      if (ev.shiftKey && document.activeElement === a) { ev.preventDefault(); b.focus(); }
+      // Focus outside the dialog (e.g. body or a toast): bring it back in instead of letting Tab escape.
+      if (!node.contains(document.activeElement)) { ev.preventDefault(); (ev.shiftKey ? b : a).focus(); }
+      else if (ev.shiftKey && document.activeElement === a) { ev.preventDefault(); b.focus(); }
       else if (!ev.shiftKey && document.activeElement === b) { ev.preventDefault(); a.focus(); }
     };
     document.addEventListener("keydown", onKey);
-    const overflow = document.body.style.overflow;
-    document.body.style.overflow = "hidden";
+    lockScroll();
     return () => {
-      stack.splice(stack.indexOf(self), 1);
+      const wasTop = isTop();
+      const i = stack.indexOf(self);
+      stack.splice(i, 1);
+      // Closing underneath another modal: the one above would return focus into this one, so hand it ours.
+      const above = stack[i];
+      if (!wasTop && above && node?.contains(above.prev)) above.prev = self.prev;
       dropEntry(self.id);
       document.removeEventListener("keydown", onKey);
-      document.body.style.overflow = overflow;
-      prev?.focus?.();
+      unlockScroll();
+      // A modal closing underneath another one must not pull focus out of the one on top.
+      if (wasTop) self.prev?.focus?.();
     };
   }, [open]);
 

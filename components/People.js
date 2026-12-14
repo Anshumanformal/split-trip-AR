@@ -5,10 +5,12 @@ import { computeTotals, spendingOnly } from "@/lib/calc";
 import { money } from "@/lib/format";
 import Icon from "./ui/Icon";
 import { useConfirm } from "./ui/Confirm";
+import { useToast } from "./ui/Toast";
 import { Avatar, EmptyState } from "./ui/Primitives";
 
 export default function People({ people, expenses, canAdd = true, canManage, onAdd, onRemove }) {
   const confirm = useConfirm();
+  const toast = useToast();
   const [name, setName] = useState("");
   const [error, setError] = useState("");
   const [busy, setBusy] = useState(false);
@@ -32,6 +34,8 @@ export default function People({ people, expenses, canAdd = true, canManage, onA
   }
 
   async function remove(p) {
+    setError("");
+    // Quick check on the data shown; the server has the final say (someone may have just used this person).
     if (expenses.some((e) => e.paidBy === p.id || e.splitAmong.includes(p.id))) {
       return setError(`${p.name} is part of some expenses. Delete those expenses first.`);
     }
@@ -40,7 +44,7 @@ export default function People({ people, expenses, canAdd = true, canManage, onA
     try {
       await onRemove(p.id);
     } catch (e) {
-      setError(e.message);
+      toast(e.message, "error");
     }
   }
 

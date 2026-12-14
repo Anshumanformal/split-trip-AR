@@ -46,7 +46,7 @@ create table if not exists public.expenses (
   trip_id uuid not null references public.trips on delete cascade,
   description text not null check (char_length(trim(description)) between 1 and 80),
   amount numeric(12, 2) not null check (amount > 0),
-  paid_by uuid not null references public.people on delete cascade,
+  paid_by uuid not null references public.people deferrable initially deferred,
   expense_date date not null check (expense_date between '2000-01-01' and '2100-12-31'),
   split_among uuid[] not null,
   shares jsonb, -- null = equal split; otherwise { "<person_id>": amount, ... }
@@ -59,6 +59,18 @@ create table if not exists public.expenses (
 alter table public.expenses add column if not exists kind text not null default 'expense'
   check (kind in ('expense', 'settlement'));
 create index if not exists expenses_trip_idx on public.expenses (trip_id, expense_date);
+-- Earlier versions deleted a person's expenses along with them. Now a person who is used in
+-- an expense can't be deleted (see people_used_guard); the payer reference is only checked
+-- at commit so deleting a whole trip (people and expenses together) still works.
+do $$
+begin
+  if exists (select 1 from pg_constraint where conrelid = 'public.expenses'::regclass
+             and conname = 'expenses_paid_by_fkey' and (confdeltype <> 'a' or not condeferred)) then
+    alter table public.expenses drop constraint expenses_paid_by_fkey;
+    alter table public.expenses add constraint expenses_paid_by_fkey foreign key (paid_by)
+      references public.people deferrable initially deferred;
+  end if;
+end $$;
 
 -- Validates every expense, whether added by the owner or through a share link.
 create or replace function public.validate_expense()
@@ -126,6 +138,8 @@ begin
     new.is_locked := false;
     new.locked_at := null;
     new.locked_by := null;
+    new.share_token := null; -- legacy columns, managed by this script only
+    new.link_enabled := true;
     return new;
   end if;
   if tg_op = 'DELETE' then
@@ -134,6 +148,11 @@ begin
       raise exception 'This trip is locked. Unlock it before deleting it.';
     end if;
     return old;
+  end if;
+  -- Legacy single-link columns: only clearing share_token (done by this script) is allowed.
+  if (new.share_token is not null and new.share_token is distinct from old.share_token)
+     or new.link_enabled is distinct from old.link_enabled then
+    raise exception 'Share links are managed from the Share links section';
   end if;
   if old.is_locked and new.is_locked and new.name is distinct from old.name then
     raise exception 'This trip is locked. Unlock it to make changes.';
@@ -156,7 +175,7 @@ create trigger trips_guard before insert or update or delete on public.trips
 -- People and expenses: reject any change while the trip is locked. FOR SHARE makes a
 -- concurrent lock wait for in-flight changes (and vice versa), so nothing slips through.
 create or replace function public.trip_writable_guard()
-returns trigger language plpgsql security definer set search_path = public as $$
+returns trigger language plpgsql security definer set search_path = public, pg_temp as $$
 declare
   v_trip uuid := case when tg_op = 'DELETE' then old.trip_id else new.trip_id end;
   v_locked boolean;
@@ -180,20 +199,56 @@ drop trigger if exists expenses_lock_guard on public.expenses;
 create trigger expenses_lock_guard before insert or update or delete on public.expenses
   for each row execute function public.trip_writable_guard();
 
+-- A person who paid for, or shares in, any expense or payment can't be deleted: their
+-- expenses would vanish or keep pointing at nobody, and balances would no longer add up.
+-- Deleting the whole trip (or the owner's account) removes everything, so it's allowed.
+-- (Named to run after people_lock_guard, so a locked trip reports the lock.)
+create or replace function public.people_used_guard()
+returns trigger language plpgsql security definer set search_path = public, pg_temp as $$
+begin
+  -- FOR UPDATE: an expense being added for this person (which locks the trip FOR SHARE)
+  -- finishes first and is seen below; new ones wait until this delete is done.
+  perform 1 from trips where id = old.trip_id for update;
+  if not found then
+    return old; -- the trip itself is being deleted
+  end if;
+  if exists (select 1 from expenses e where e.trip_id = old.trip_id
+             and (e.paid_by = old.id or old.id = any(e.split_among) or coalesce(e.shares ? old.id::text, false))) then
+    raise exception '% is used in an expense. Remove or edit those expenses first.', old.name;
+  end if;
+  return old;
+end;
+$$;
+revoke all on function public.people_used_guard() from public, anon, authenticated;
+
+drop trigger if exists people_used_guard on public.people;
+create trigger people_used_guard before delete on public.people
+  for each row execute function public.people_used_guard();
+
 -- ======================= Share links =======================
 
 -- Tokens are always generated here; only the permission (and revoking) can change later.
 create or replace function public.share_links_guard()
-returns trigger language plpgsql set search_path = public as $$
+returns trigger language plpgsql set search_path = public, pg_temp as $$
 begin
-  if tg_op = 'INSERT' then
+  if tg_op = 'INSERT' or (old.revoked_at is not null and new.revoked_at is null) then
+    -- FOR UPDATE: concurrent creates/restores for this trip count one at a time.
+    perform 1 from trips where id = new.trip_id for update;
     if (select count(*) from share_links where trip_id = new.trip_id and revoked_at is null) >= 20 then
       raise exception 'A trip can have at most 20 active links. Revoke one first.';
     end if;
+  end if;
+  if tg_op = 'INSERT' then
     new.token := replace(gen_random_uuid()::text || gen_random_uuid()::text, '-', '');
     new.created_by := auth.uid();
     new.created_at := now();
     new.revoked_at := null;
+    return new;
+  end if;
+  -- The creator's account was deleted (ON DELETE SET NULL); nothing else changes.
+  if new.created_by is null and old.created_by is not null
+     and (new.token, new.trip_id, new.created_at, new.permission, new.revoked_at)
+         is not distinct from (old.token, old.trip_id, old.created_at, old.permission, old.revoked_at) then
     return new;
   end if;
   if new.token <> old.token or new.trip_id <> old.trip_id or new.created_at <> old.created_at
@@ -216,10 +271,13 @@ $$;
 
 -- Move each pre-existing trip link into share_links as an Editable link (what it was before),
 -- so links already shared keep working. Runs before the guard so the old tokens are kept.
+-- Only trips that never had share links are migrated, and share_token is cleared afterwards,
+-- so re-running this script never brings back an old link.
 drop trigger if exists share_links_guard on public.share_links;
 insert into public.share_links (trip_id, token, permission, created_by, created_at, revoked_at)
-select id, share_token, 'editable', owner_id, created_at, case when link_enabled then null else now() end
-from public.trips where share_token is not null
+select t.id, t.share_token, 'editable', t.owner_id, t.created_at, case when t.link_enabled then null else now() end
+from public.trips t
+where t.share_token is not null and not exists (select 1 from public.share_links s where s.trip_id = t.id)
 on conflict (token) do nothing;
 update public.trips set share_token = null where share_token is not null;
 
@@ -267,7 +325,7 @@ drop function if exists public.trip_id_for_token(text);
 
 -- Returns the trip id for a valid link. p_write: the caller wants to change data.
 create or replace function public.link_trip(p_token text, p_write boolean)
-returns uuid language plpgsql security definer set search_path = public as $$
+returns uuid language plpgsql security definer set search_path = public, pg_temp as $$
 declare
   v_trip uuid;
   v_perm text;
@@ -291,7 +349,7 @@ end;
 $$;
 
 create or replace function public.trip_by_token(p_token text)
-returns json language plpgsql security definer set search_path = public as $$
+returns json language plpgsql security definer set search_path = public, pg_temp as $$
 declare
   v_id uuid := link_trip(p_token, false);
 begin
@@ -312,11 +370,12 @@ end;
 $$;
 
 create or replace function public.trip_add_person(p_token text, p_name text)
-returns json language plpgsql security definer set search_path = public as $$
+returns json language plpgsql security definer set search_path = public, pg_temp as $$
 declare
   v_id uuid := link_trip(p_token, true);
   r people;
 begin
+  perform 1 from trips where id = v_id for update; -- concurrent adds count one at a time
   if (select count(*) from people where trip_id = v_id) >= 50 then
     raise exception 'This trip already has the maximum of 50 people';
   end if;
@@ -330,11 +389,12 @@ $$;
 create or replace function public.trip_add_expense(
   p_token text, p_description text, p_amount numeric, p_paid_by uuid,
   p_date date, p_split_among uuid[], p_shares jsonb)
-returns json language plpgsql security definer set search_path = public as $$
+returns json language plpgsql security definer set search_path = public, pg_temp as $$
 declare
   v_id uuid := link_trip(p_token, true);
   r expenses;
 begin
+  perform 1 from trips where id = v_id for update; -- concurrent adds count one at a time
   if (select count(*) from expenses where trip_id = v_id) >= 2000 then
     raise exception 'This trip has reached the maximum of 2000 expenses';
   end if;
@@ -349,7 +409,7 @@ $$;
 create or replace function public.trip_update_expense(
   p_token text, p_id uuid, p_description text, p_amount numeric, p_paid_by uuid,
   p_date date, p_split_among uuid[], p_shares jsonb)
-returns json language plpgsql security definer set search_path = public as $$
+returns json language plpgsql security definer set search_path = public, pg_temp as $$
 declare
   v_id uuid := link_trip(p_token, true);
   r expenses;
@@ -397,14 +457,17 @@ returns table (person_id uuid, bal bigint) language sql stable security invoker 
   group by p.id;
 $$;
 
--- Records that p_from paid p_to back. Locks the trip automatically once nobody owes
--- anything. Runs as the caller, so RLS limits it to the trip's owner.
-create or replace function public.trip_mark_paid(p_trip uuid, p_from uuid, p_to uuid, p_amount numeric)
+-- Records that p_from paid p_to back, dated p_date (the caller's local date; the server's
+-- UTC date if omitted). Locks the trip automatically once nobody owes anything.
+-- Runs as the caller, so RLS limits it to the trip's owner.
+drop function if exists public.trip_mark_paid(uuid, uuid, uuid, numeric);
+create or replace function public.trip_mark_paid(p_trip uuid, p_from uuid, p_to uuid, p_amount numeric, p_date date default null)
 returns json language plpgsql security invoker set search_path = public as $$
 declare
   v_locked boolean;
   v_from bigint;
   v_to bigint;
+  v_date date := coalesce(p_date, current_date);
   r expenses;
   t trips;
 begin
@@ -419,6 +482,10 @@ begin
   if p_amount is null or p_amount <= 0 or round(p_amount, 2) <> p_amount then
     raise exception 'Invalid amount';
   end if;
+  -- Any time zone's "today" is within a day of the server's UTC date.
+  if v_date not between current_date - 1 and current_date + 1 then
+    raise exception 'Invalid payment date';
+  end if;
   select bal into v_from from trip_balances(p_trip) where person_id = p_from;
   select bal into v_to from trip_balances(p_trip) where person_id = p_to;
   if v_from is null or v_to is null or p_from = p_to then
@@ -429,7 +496,7 @@ begin
   end if;
 
   insert into expenses (trip_id, description, amount, paid_by, expense_date, split_among, kind)
-  values (p_trip, 'Settlement payment', p_amount, p_from, current_date, array[p_to], 'settlement')
+  values (p_trip, 'Settlement payment', p_amount, p_from, v_date, array[p_to], 'settlement')
   returning * into r;
 
   if not exists (select 1 from trip_balances(p_trip) where bal <> 0) then
@@ -472,9 +539,9 @@ begin
 end;
 $$;
 
-revoke all on function public.trip_balances(uuid), public.trip_mark_paid(uuid, uuid, uuid, numeric),
+revoke all on function public.trip_balances(uuid), public.trip_mark_paid(uuid, uuid, uuid, numeric, date),
   public.trip_unmark_paid(uuid) from public, anon;
-grant execute on function public.trip_balances(uuid), public.trip_mark_paid(uuid, uuid, uuid, numeric),
+grant execute on function public.trip_balances(uuid), public.trip_mark_paid(uuid, uuid, uuid, numeric, date),
   public.trip_unmark_paid(uuid) to authenticated;
 
 -- ======================= Trip import (signed-in users) =======================

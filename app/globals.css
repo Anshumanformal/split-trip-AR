@@ -142,6 +142,10 @@ code { font-family: var(--font-mono); background: var(--surface-3); padding: 0.1
 :focus-visible { outline: none; box-shadow: var(--focus-ring); }
 ::selection { background: var(--primary-soft); }
 .sr-only { position: absolute; width: 1px; height: 1px; padding: 0; margin: -1px; overflow: hidden; clip: rect(0 0 0 0); white-space: nowrap; border: 0; }
+.skip-link:focus, .skip-link:focus-visible {
+  position: fixed; top: var(--space-2); left: var(--space-2); z-index: 100; width: auto; height: auto; margin: 0; overflow: visible; clip: auto; white-space: normal;
+  padding: var(--space-2) var(--space-4); background: var(--surface); color: var(--text); border: 1px solid var(--border); border-radius: 8px; box-shadow: var(--shadow-lg);
+}
 .icon { flex: none; display: inline-block; vertical-align: middle; }
 
 /* Layout utilities */
@@ -620,9 +624,10 @@ select { appearance: none; padding-right: 2.25rem; cursor: pointer;
 @media (max-width: 900px) {
   .sidebar {
     position: fixed; left: 0; top: 0; bottom: 0; width: min(84vw, var(--sidebar-w)) !important;
-    transform: translateX(-100%); transition: transform var(--dur) var(--ease); box-shadow: var(--shadow-lg);
+    transform: translateX(-100%); visibility: hidden; box-shadow: var(--shadow-lg);
+    transition: transform var(--dur) var(--ease), visibility 0s linear var(--dur);
   }
-  .sidebar.open { transform: none; }
+  .sidebar.open { transform: none; visibility: visible; transition: transform var(--dur) var(--ease), visibility 0s; }
   .sidebar .collapse-toggle { display: none; }
   .sidebar.collapsed .nav-text, .sidebar.collapsed .brand-text, .sidebar.collapsed .nav-label { display: initial; }
   .sidebar.collapsed .nav-link { justify-content: flex-start; padding: 0 var(--space-3); }

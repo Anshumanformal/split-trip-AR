@@ -14,7 +14,8 @@ function resolve(theme) {
 }
 
 export function ThemeProvider({ children }) {
-  const [theme, setThemeState] = useState("system");
+  // null until the saved theme is read, so we never apply a default over the one themeScript set pre-paint.
+  const [theme, setThemeState] = useState(null);
   const [resolved, setResolved] = useState("light");
 
   useEffect(() => {
@@ -24,6 +25,7 @@ export function ThemeProvider({ children }) {
   }, []);
 
   useEffect(() => {
+    if (theme === null) return;
     const apply = () => {
       const r = resolve(theme);
       document.documentElement.dataset.theme = r;
@@ -41,7 +43,7 @@ export function ThemeProvider({ children }) {
     try { localStorage.setItem(KEY, t); } catch {}
   }, []);
 
-  return <ThemeContext.Provider value={{ theme, resolved, setTheme }}>{children}</ThemeContext.Provider>;
+  return <ThemeContext.Provider value={{ theme: theme ?? "system", resolved, setTheme }}>{children}</ThemeContext.Provider>;
 }
 
 export const useTheme = () => useContext(ThemeContext);

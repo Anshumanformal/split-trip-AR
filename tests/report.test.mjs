@@ -1,7 +1,7 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { buildCombinedReport, buildTripReport } from "../lib/report.js";
-import { createReportPdf, pdfMoney, pdfText, reportFileName } from "../lib/reportPdf.js";
+import { buildCombinedReport, buildTripReport, spendingSeries } from "../lib/report.js";
+import { createReportPdf, pdfMoney, pdfText, reportFileName, shortMoney } from "../lib/reportPdf.js";
 
 const ex = (id, amount, paidBy, splitAmong, date, description = `e${id}`, shares = null) =>
   ({ id, description, amount, paidBy, splitAmong, shares, date });
@@ -101,4 +101,49 @@ test("recorded paybacks settle balances but aren't counted as spending", () => {
   assert.equal(t.balances.find((b) => b.name === "Ravi").paid, 10050);
   assert.ok(r.insights.some((i) => /fully settled/.test(i)));
   assert.ok(r.topExpenses.every((e) => e.description !== "Settlement payment"));
+});
+
+const spend = (date, amount) => ({ date, amount });
+const sum = (series) => Math.round(series.reduce((s, b) => s + b.value, 0) * 100) / 100;
+
+test("spending series keeps every expense by widening the bucket size", () => {
+  const exps = [spend("2026-03-01", 500), spend("2026-03-05", 300), spend("2026-03-20", 100)];
+  const s = spendingSeries(exps, 10);
+  assert.ok(s.length <= 10);
+  assert.equal(s[0].unit, "week");
+  assert.equal(sum(s), 900);
+  assert.deepEqual(s.map((b) => b.key), ["2026-02-23", "2026-03-02", "2026-03-09", "2026-03-16"]);
+  assert.deepEqual(s.map((b) => b.value), [500, 300, 0, 100]);
+  assert.equal(s[1].label, "2 Mar");
+  assert.equal(s[1].title, "Week of 2 Mar 2026");
+});
+
+test("spending series picks day, month or year granularity as needed", () => {
+  const days = spendingSeries([spend("2026-03-01", 1.1), spend("2026-03-01", 2.2), spend("2026-03-03", 4)], 10);
+  assert.equal(days[0].unit, "day");
+  assert.deepEqual(days.map((b) => [b.label, b.value]), [["1 Mar", 3.3], ["2 Mar", 0], ["3 Mar", 4]]);
+
+  const months = spendingSeries([spend("2025-11-15", 10), spend("2026-06-02", 20)], 10);
+  assert.equal(months[0].unit, "month");
+  assert.equal(months.length, 8);
+  assert.deepEqual([months[0].label, months[0].title, months.at(-1).label], ["Nov 25", "November 2025", "Jun 26"]);
+  assert.equal(sum(months), 30);
+
+  const years = spendingSeries([spend("2020-01-01", 1), spend("2023-12-31", 2), spend("2021-07-04", 3)], 10);
+  assert.equal(years[0].unit, "year");
+  assert.deepEqual(years.map((b) => [b.label, b.value]), [["2020", 1], ["2021", 3], ["2022", 0], ["2023", 2]]);
+  assert.deepEqual(spendingSeries([], 10), []);
+});
+
+test("PDF axis labels stay distinct for small step sizes", () => {
+  assert.deepEqual([0, 50, 100, 150, 200].map(shortMoney), ["0", "0.5", "1", "1.5", "2"]);
+  assert.deepEqual([0, 1, 2].map(shortMoney), ["0", "0.01", "0.02"]);
+  assert.deepEqual([50000, 100000, 150000].map(shortMoney), ["500", "1k", "1.5k"]);
+  assert.equal(shortMoney(25000000), "2.5L");
+});
+
+test("PDF renders very long and non-Latin names without crashing", async () => {
+  const long = { ...goa, name: "W".repeat(60), people: [{ id: "a", name: "अनुश्री 日本" }, { id: "b", name: "M".repeat(40) }] };
+  const doc = await createReportPdf(buildTripReport(long), { owner: "Ångström 😀" });
+  assert.equal(new TextDecoder().decode(doc.output("arraybuffer").slice(0, 5)), "%PDF-");
 });

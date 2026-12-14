@@ -62,35 +62,42 @@ export default function SharePanel({ trip, links, api, onChange }) {
   const toast = useToast();
   const [permission, setPermission] = useState("readonly"); // safest default
   const [busy, setBusy] = useState(false);
+  // Undo callbacks outlive the render that created them, so they read busy state and links from refs.
+  const busyRef = useRef(false);
 
-  // links can change between an action and its Undo, so undo callbacks read the latest list.
-  const linksRef = useRef(links);
-  linksRef.current = links;
+  // links can change between an action and its Undo (which may even run after this panel unmounted),
+  // so changes are applied as updaters on the latest list: onChange((links) => newLinks).
+  const update = (fn) => onChange(fn);
 
   // undo: optional { run, done } shown as an Undo button on the success toast.
-  async function run(fn, ok, undo) {
-    if (busy) return;
+  async function run(fn, ok, undo, isUndo = false) {
+    if (busyRef.current) {
+      if (isUndo) toast("Another change is still being saved. Try again in a moment.", "error");
+      return;
+    }
+    busyRef.current = true;
     setBusy(true);
     try {
       const result = await fn();
       const u = typeof undo === "function" ? undo(result) : undo;
-      if (ok) toast(ok, "ok", u ? { action: { label: "Undo", onClick: () => run(u.run, u.done) } } : {});
+      if (ok) toast(ok, "ok", u ? { action: { label: "Undo", onClick: () => run(u.run, u.done, null, true) } } : {});
     } catch (e) {
       toast(e.message, "error");
     } finally {
+      busyRef.current = false;
       setBusy(false);
     }
   }
 
   const create = () => run(async () => {
     const link = await api.createLink(permission);
-    onChange([...links, link]);
+    update((ls) => [...ls, link]);
     return link;
   }, `${LABEL[permission]} link created.`, (link) => ({
     done: "Link removed.",
     run: async () => {
       await api.revokeLink(link.id);
-      onChange(linksRef.current.filter((l) => l.id !== link.id));
+      update((ls) => ls.filter((l) => l.id !== link.id));
     },
   }));
 
@@ -105,7 +112,7 @@ export default function SharePanel({ trip, links, api, onChange }) {
     }
     const set = (perm) => async () => {
       const updated = await api.setLinkPermission(link.id, perm);
-      onChange(linksRef.current.map((l) => (l.id === link.id ? updated : l)));
+      update((ls) => ls.map((l) => (l.id === link.id ? updated : l)));
     };
     run(set(next), `Link is now ${LABEL[next]}.`, { run: set(link.permission), done: `Link is ${LABEL[link.permission]} again.` });
   };
@@ -118,12 +125,12 @@ export default function SharePanel({ trip, links, api, onChange }) {
     if (!ok) return;
     run(async () => {
       await api.revokeLink(link.id);
-      onChange(links.filter((l) => l.id !== link.id));
+      update((ls) => ls.filter((l) => l.id !== link.id));
     }, "Link revoked.", {
       done: "Link restored. It works again.",
       run: async () => {
         const back = await api.restoreLink(link.id);
-        onChange([...linksRef.current, back].sort((a, b) => a.created_at.localeCompare(b.created_at)));
+        update((ls) => [...ls.filter((l) => l.id !== back.id), back].sort((a, b) => a.created_at.localeCompare(b.created_at)));
       },
     });
   };

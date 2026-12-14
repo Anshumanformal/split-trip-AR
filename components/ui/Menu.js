@@ -30,7 +30,9 @@ export default function Menu({ trigger, children, up = false, label }) {
     };
   }, [open]);
 
-  const close = () => setOpen(false);
+  // Selecting an item returns focus to the trigger first, so a dialog the item opens
+  // records the trigger as the element to return focus to when it closes.
+  const close = () => { setOpen(false); ref.current?.querySelector("[aria-haspopup]")?.focus(); };
   return (
     <div className="menu" ref={ref}>
       {trigger({ "aria-haspopup": "menu", "aria-expanded": open, "aria-controls": id, onClick: () => setOpen((o) => !o) })}

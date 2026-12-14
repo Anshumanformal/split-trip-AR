@@ -104,9 +104,8 @@ export default function AuthForms({ initialView = "signin", onRecoveringChange }
     if (!signInErr) return;
     go("signin");
     if (/confirm/i.test(signInErr.message)) {
-      return error(
-        "Account created, but Supabase requires email confirmation. Turn off \"Confirm email\" in Supabase → Authentication → Providers → Email to sign in immediately."
-      );
+      console.warn('Sign-up needs email confirmation. To sign in immediately, turn off "Confirm email" in Supabase → Authentication → Providers → Email.');
+      return ok("Check your email to confirm your account, then sign in.");
     }
     error(signInErr.message);
   });
@@ -217,8 +216,9 @@ export default function AuthForms({ initialView = "signin", onRecoveringChange }
             <input type="password" required autoComplete="current-password" value={password} onChange={(e) => setPassword(e.target.value)} />
           </label>
           <button className="btn btn-primary" disabled={busy || locked}>{busy ? "Signing in…" : "Sign in"}</button>
-          {/* Forgot password is disabled for now — the flow below is kept for later. */}
-          <button type="button" className="btn-link small" style={{ alignSelf: "center" }} onClick={() => { /* go("forgot") */ }}>Forgot password?</button>
+          {/* Forgot password is disabled for now — the flow below is kept for later.
+          <button type="button" className="btn-link small" style={{ alignSelf: "center" }} onClick={() => go("forgot")}>Forgot password?</button>
+          */}
         </form>
       )}
 

@@ -1,6 +1,6 @@
 "use client";
 
-import { createContext, useContext, useEffect, useState } from "react";
+import { createContext, useContext, useEffect, useRef, useState } from "react";
 import Link from "next/link";
 import { usePathname, useRouter } from "next/navigation";
 import { useAuth } from "./AuthProvider";
@@ -78,6 +78,8 @@ export default function AppShell({ children }) {
   const [crumbs, setCrumbs] = useState([]);
   const [collapsed, setCollapsed] = useState(false);
   const [drawer, setDrawer] = useState(false);
+  const sidebarRef = useRef(null);
+  const menuToggleRef = useRef(null);
 
   useEffect(() => {
     try { setCollapsed(localStorage.getItem(SIDEBAR_KEY) === "1"); } catch {}
@@ -85,17 +87,23 @@ export default function AppShell({ children }) {
   useEffect(() => setDrawer(false), [pathname]);
   useEffect(() => {
     if (!drawer) return;
-    const onKey = (ev) => ev.key === "Escape" && setDrawer(false);
+    sidebarRef.current?.querySelector("a[href], button:not([disabled])")?.focus();
+    const onKey = (ev) => {
+      if (ev.key !== "Escape") return;
+      setDrawer(false);
+      menuToggleRef.current?.focus();
+    };
     document.addEventListener("keydown", onKey);
     return () => document.removeEventListener("keydown", onKey);
   }, [drawer]);
 
-  const isPublic = pathname === "/" || pathname.startsWith("/t/") || pathname === "/t";
+  const isShared = pathname.startsWith("/t/") || pathname === "/t";
+  const isPublic = pathname === "/" || isShared;
   if (!isPublic && loading) return <div className="loading">Loading…</div>;
   if (isPublic || !user) {
     return (
       <>
-        <PublicHeader shared={pathname.startsWith("/t")} />
+        <PublicHeader shared={isShared} />
         <main id="main" className={pathname === "/" ? "" : "page"}>{children}</main>
       </>
     );
@@ -117,10 +125,10 @@ export default function AppShell({ children }) {
   const name = displayName(user);
   return (
     <CrumbContext.Provider value={setCrumbs}>
-      <a href="#main" className="sr-only">Skip to content</a>
+      <a href="#main" className="sr-only skip-link">Skip to content</a>
       <div className="app">
-        {drawer && <div className="sidebar-scrim" onClick={() => setDrawer(false)} />}
-        <aside className={`sidebar ${collapsed ? "collapsed" : ""} ${drawer ? "open" : ""}`} aria-label="Main navigation">
+        {drawer && <div className="sidebar-scrim" onClick={() => { setDrawer(false); menuToggleRef.current?.focus(); }} />}
+        <aside ref={sidebarRef} className={`sidebar ${collapsed ? "collapsed" : ""} ${drawer ? "open" : ""}`} aria-label="Main navigation">
           <div className="sidebar-head">
             <Link href="/trips/" aria-label="SplitTripAR, my trips"><Brand /></Link>
             <button className="icon-btn collapse-toggle" onClick={toggleCollapsed} aria-label={collapsed ? "Expand sidebar" : "Collapse sidebar"} title={collapsed ? "Expand sidebar" : "Collapse sidebar"}>
@@ -148,7 +156,7 @@ export default function AppShell({ children }) {
 
         <div className="app-main">
           <header className="topbar">
-            <button className="icon-btn menu-toggle" aria-label="Open navigation" onClick={() => setDrawer(true)}><Icon name="menu" /></button>
+            <button ref={menuToggleRef} className="icon-btn menu-toggle" aria-label="Open navigation" aria-expanded={drawer} onClick={() => setDrawer(true)}><Icon name="menu" /></button>
             <nav className="crumbs truncate" aria-label="Breadcrumb">
               {crumbs.map((c, i) => (
                 <span key={i} className="row" style={{ gap: "var(--space-2)", minWidth: 0 }}>

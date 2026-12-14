@@ -1,7 +1,7 @@
 "use client";
 
 import { useEffect, useRef, useState } from "react";
-import { money, todayISO, toCents } from "@/lib/format";
+import { hasAtMost2Decimals, money, todayISO, toCents } from "@/lib/format";
 import Icon from "./ui/Icon";
 import { Avatar, EmptyState, Field } from "./ui/Primitives";
 
@@ -15,9 +15,10 @@ export default function ExpenseForm({ people, onSubmit, initial = null, onCancel
   const [paidBy, setPaidBy] = useState(initial?.paidBy ?? "");
   const [date, setDate] = useState(initial?.date ?? todayISO);
   const [mode, setMode] = useState(initial?.shares ? "exact" : "equal");
-  const [excluded, setExcluded] = useState(() =>
-    initial ? new Set(people.filter((p) => !initial.splitAmong.includes(p.id)).map((p) => p.id)) : new Set(),
-  );
+  // Add mode tracks who is left out (everyone, including people added later, is in by default).
+  // Edit mode tracks who is in, so people added while the form is open aren't silently added to the split.
+  const [picked, setPicked] = useState(() => new Set(initial ? initial.splitAmong : []));
+  const isOn = (id) => (editing ? picked.has(id) : !picked.has(id));
   const [shares, setShares] = useState(() =>
     initial?.shares ? Object.fromEntries(Object.entries(initial.shares).map(([id, v]) => [id, v.toFixed(2)])) : {},
   );
@@ -25,7 +26,7 @@ export default function ExpenseForm({ people, onSubmit, initial = null, onCancel
   const [busy, setBusy] = useState(false);
   const submitting = useRef(false); // blocks a double click before the button re-renders as disabled
 
-  const snapshot = JSON.stringify([description, amount, paidBy, date, mode, [...excluded].sort(), shares]);
+  const snapshot = JSON.stringify([description, amount, paidBy, date, mode, [...picked].sort(), shares]);
   const pristine = useRef(snapshot);
   const dirty = snapshot !== pristine.current;
   useEffect(() => { onDirtyChange?.(dirty); }, [dirty, onDirtyChange]);
@@ -35,7 +36,7 @@ export default function ExpenseForm({ people, onSubmit, initial = null, onCancel
   }
 
   const payer = people.some((p) => p.id === paidBy) ? paidBy : people[0].id;
-  const selected = people.filter((p) => !excluded.has(p.id)).map((p) => p.id);
+  const selected = people.filter((p) => isOn(p.id)).map((p) => p.id);
   const totalCents = toCents(amount);
   const assigned = selected.reduce((s, id) => s + toCents(shares[id]), 0);
   const left = totalCents - assigned;
@@ -43,14 +44,15 @@ export default function ExpenseForm({ people, onSubmit, initial = null, onCancel
   const clear = (k) => errors[k] && setErrors((e) => ({ ...e, [k]: undefined }));
 
   function toggle(id) {
-    const next = new Set(excluded);
+    const next = new Set(picked);
     next.has(id) ? next.delete(id) : next.add(id);
-    setExcluded(next);
+    setPicked(next);
     clear("split");
   }
 
   function toggleAll() {
-    setExcluded(selected.length === people.length ? new Set(people.map((p) => p.id)) : new Set());
+    const allOn = selected.length === people.length;
+    setPicked(allOn === editing ? new Set() : new Set(people.map((p) => p.id)));
     clear("split");
   }
 
@@ -59,8 +61,12 @@ export default function ExpenseForm({ people, onSubmit, initial = null, onCancel
     const desc = description.trim();
     const errs = {};
     if (!desc) errs.description = "Enter a description.";
-    if (!(totalCents > 0)) errs.amount = "Enter a valid amount.";
+    if (!hasAtMost2Decimals(amount)) errs.amount = "Use at most 2 decimals.";
+    else if (!(totalCents > 0)) errs.amount = "Enter a valid amount.";
+    if (!/^\d{4}-\d{2}-\d{2}$/.test(date || "") || Number.isNaN(Date.parse(date))) errs.date = "Enter a valid date.";
+    const badShare = mode === "exact" && people.find((p) => selected.includes(p.id) && !hasAtMost2Decimals(shares[p.id]));
     if (!selected.length) errs.split = "Select at least one person to split with.";
+    else if (badShare) errs.split = `${badShare.name}'s amount: use at most 2 decimals.`;
     else if (mode === "exact" && totalCents > 0 && left !== 0) {
       errs.split = `Individual amounts (${money(assigned / 100)}) must add up to the total (${money(totalCents / 100)}).`;
     }
@@ -116,8 +122,8 @@ export default function ExpenseForm({ people, onSubmit, initial = null, onCancel
               />
             </div>
           </Field>
-          <Field label="Date">
-            <input type="date" required value={date} onChange={(e) => setDate(e.target.value)} />
+          <Field label="Date" error={errors.date}>
+            <input type="date" required value={date} aria-invalid={Boolean(errors.date)} onChange={(e) => { setDate(e.target.value); clear("date"); }} />
           </Field>
           <Field label="Paid by" className="span-2">
             <select value={payer} onChange={(e) => setPaidBy(e.target.value)}>
@@ -143,7 +149,7 @@ export default function ExpenseForm({ people, onSubmit, initial = null, onCancel
 
         <div className="split-list">
           {people.map((p) => {
-            const on = !excluded.has(p.id);
+            const on = isOn(p.id);
             const equalShare = mode === "equal" && on && totalCents > 0
               ? money(Math.floor(totalCents / selected.length) / 100) : null;
             return (

@@ -6,6 +6,7 @@ import assert from "node:assert/strict";
 import { createClient } from "@supabase/supabase-js";
 import { buildTripExport } from "../lib/tripFile.js";
 import { computeSettlements, computeTotals } from "../lib/calc.js";
+import { todayISO } from "../lib/format.js";
 
 const URL = process.env.SUPABASE_TEST_URL;
 const KEY = process.env.SUPABASE_TEST_KEY;
@@ -521,4 +522,60 @@ test("undo: a deleted expense or person comes back exactly as it was", { skip },
   const p = ok(await alice.from("people").insert({ trip_id: f.tripId, name: "Dev" }).select("id,name").single());
   ok(await alice.from("people").delete().eq("id", p.id));
   assert.deepEqual(ok(await alice.from("people").insert({ id: p.id, trip_id: f.tripId, name: p.name }).select("id,name").single()), p);
+});
+
+test("settle: a payment is dated with the caller's local date; far-off dates are rejected", { skip }, async () => {
+  const f = await settleFixture();
+  const [s] = await pending(alice, f);
+  const call = (p_date) => alice.rpc("trip_mark_paid", { p_trip: f.tripId, p_from: s.from, p_to: s.to, p_amount: 1, p_date });
+  assert.match(await errOf(call("2020-01-01")), /Invalid payment date/);
+  const res = ok(await call(todayISO()));
+  assert.equal(res.expense.expense_date, todayISO());
+});
+
+// ---------- Deleting people ----------
+
+test("people: someone used in an expense can't be deleted; deleting the whole trip still works", { skip }, async () => {
+  const f = await settleFixture(); // a paid Hotel (split by everyone); b paid Cab split between a and c
+  const d = ok(await alice.from("people").insert({ trip_id: f.tripId, name: "Dev" }).select("id").single()).id;
+  ok(await alice.from("expenses").insert({
+    trip_id: f.tripId, description: "Snacks", amount: 10, paid_by: f.a, expense_date: "2026-12-13", split_among: [f.a, d], shares: { [f.a]: 4, [d]: 6 },
+  }));
+  assert.match(await errOf(alice.from("people").delete().eq("id", f.b)), /Ravi is used in an expense/); // payer
+  assert.match(await errOf(alice.from("people").delete().eq("id", f.c)), /Meena is used in an expense/); // split only
+  assert.match(await errOf(alice.from("people").delete().eq("id", d)), /Dev is used in an expense/); // exact split only
+  assert.equal(ok(await alice.from("people").select("id").eq("trip_id", f.tripId)).length, 4);
+  assert.equal(ok(await alice.from("expenses").select("id").eq("trip_id", f.tripId)).length, 3);
+
+  const unused = ok(await alice.from("people").insert({ trip_id: f.tripId, name: "Zoe" }).select("id").single()).id;
+  ok(await alice.from("people").delete().eq("id", unused));
+
+  ok(await alice.from("trips").delete().eq("id", f.tripId));
+  assert.equal(ok(await alice.from("trips").select("id").eq("id", f.tripId)).length, 0);
+  assert.equal(ok(await alice.from("people").select("id").eq("trip_id", f.tripId)).length, 0);
+  assert.equal(ok(await alice.from("expenses").select("id").eq("trip_id", f.tripId)).length, 0);
+});
+
+// ---------- Legacy link columns & link limits ----------
+
+test("links: the legacy share_token / link_enabled columns can't be set by owners", { skip }, async () => {
+  const t = ok(await alice.from("trips").insert({ name: "Legacy", share_token: "z".repeat(40), link_enabled: false }).select("*").single());
+  assert.equal(t.share_token, null);
+  assert.equal(t.link_enabled, true);
+  assert.match(await errOf(alice.from("trips").update({ share_token: "z".repeat(40) }).eq("id", t.id)), /Share links are managed/);
+  assert.match(await errOf(alice.from("trips").update({ link_enabled: false }).eq("id", t.id)), /Share links are managed/);
+  assert.equal(ok(await alice.from("trips").select("share_token").eq("id", t.id).single()).share_token, null);
+  ok(await alice.from("trips").delete().eq("id", t.id));
+});
+
+test("links: restoring a revoked link counts towards the 20 active links limit", { skip }, async () => {
+  const tripId = ok(await alice.from("trips").insert({ name: "Many links" }).select("id").single()).id;
+  const links = ok(await alice.from("share_links").insert(Array.from({ length: 20 }, () => ({ trip_id: tripId }))).select("id"));
+  assert.match(await errOf(alice.from("share_links").insert({ trip_id: tripId })), /at most 20 active links/);
+  ok(await alice.from("share_links").update({ revoked_at: new Date().toISOString() }).eq("id", links[0].id));
+  ok(await alice.from("share_links").insert({ trip_id: tripId }));
+  assert.match(await errOf(alice.from("share_links").update({ revoked_at: null }).eq("id", links[0].id)), /at most 20 active links/);
+  ok(await alice.from("share_links").update({ revoked_at: new Date().toISOString() }).eq("id", links[1].id));
+  ok(await alice.from("share_links").update({ revoked_at: null }).eq("id", links[0].id));
+  ok(await alice.from("trips").delete().eq("id", tripId));
 });

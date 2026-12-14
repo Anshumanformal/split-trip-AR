@@ -82,7 +82,7 @@ People are referenced by file-local keys (`p1`, `p2`…); no database IDs, user 
 
 ## Notes
 
-- **After updating the app, re-run `supabase/schema.sql`** in the SQL Editor (safe to re-run). It adds trip locking, share links, trip import and mark-as-paid settlements, unmark-paid and link restore for Undo. Links created before share links existed become **Editable** links (what they were), so they keep working; links that were turned off become revoked.
+- **After updating the app, re-run `supabase/schema.sql`** in the SQL Editor (safe to re-run). It adds trip locking, share links, trip import and mark-as-paid settlements, unmark-paid and link restore for Undo. Links created before share links existed become **Editable** links (what they were), so they keep working; links that were turned off become revoked. This migration runs only once per trip (re-running never brings back an old link). It also stops a person from being deleted while they're used in an expense (deleting their expenses used to happen silently), and lets payments be dated with the user's local date.
 - Locks, link permissions and ownership are enforced in the database, not just hidden in the UI.
 
 - The publishable key is meant to be public; data is protected by Row Level Security. Link users can only use the trip they have the token for, via validated database functions (Editable links can add and edit, never delete).

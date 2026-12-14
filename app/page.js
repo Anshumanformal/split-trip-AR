@@ -7,6 +7,7 @@ import ConfigMissing from "@/components/ConfigMissing";
 import { useAuth } from "@/components/AuthProvider";
 import Icon from "@/components/ui/Icon";
 import { isConfigured } from "@/lib/supabase";
+import { safeNext } from "@/lib/useRequireAuth";
 
 const FEATURES = [
   ["scale", "Split equally or by exact amounts", "Handle shared dinners and one-off costs in the same trip."],
@@ -22,7 +23,9 @@ export default function Home() {
   const holding = recovering || recoveryLink;
 
   useEffect(() => {
-    if (session && !holding) router.replace("/trips/");
+    if (!session || holding) return;
+    const next = safeNext(new URLSearchParams(window.location.search).get("next"));
+    router.replace(next || "/trips/");
   }, [session, holding, router]);
 
   if (!isConfigured) return <div className="page"><ConfigMissing /></div>;
