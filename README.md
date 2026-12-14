@@ -24,7 +24,7 @@ Built with Next.js (static export), plain CSS, and Supabase (Postgres + Auth).
   - **Dashboard:** totals, spending trend, spend by trip, recent trips and recent activity.
   - **My Trips:** search, a status filter and sorting.
   - **Trip:** tabs for Overview, Expenses, Participants, Sharing and Settings.
-  - **Profile & Settings:** account details, theme and sign out.
+  - **Profile & Settings:** account details, an optional **username** (shown instead of your email) and **mobile number**, theme and sign out. Both are saved in your Supabase account's metadata, so no database change is needed, and they are never exposed through trip links.
 - **Theme:** Light, Dark or System, remembered per device. Animations respect reduced-motion settings.
 - Not shown because the data model doesn't have them: trip destinations or dates (the expense date range is shown instead), categories, archived trips and notifications.
 

@@ -6,6 +6,7 @@ import { useRouter } from "next/navigation";
 import { useRequireAuth } from "@/lib/useRequireAuth";
 import { useTrips } from "@/lib/useTrips";
 import { money } from "@/lib/format";
+import { displayName } from "@/lib/profile";
 import { useBreadcrumbs } from "@/components/AppShell";
 import ImportTrip from "@/components/ImportTrip";
 import NewTripButton from "@/components/NewTripButton";
@@ -59,7 +60,7 @@ export default function Dashboard() {
   }, [trips]);
 
   if (!session) return <div className="loading">Loading…</div>;
-  const first = (user?.email || "").split("@")[0];
+  const first = displayName(user);
 
   return (
     <>

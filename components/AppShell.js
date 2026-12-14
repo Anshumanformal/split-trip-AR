@@ -8,6 +8,7 @@ import { supabase } from "@/lib/supabase";
 import Icon from "./ui/Icon";
 import Menu from "./ui/Menu";
 import { Avatar } from "./ui/Primitives";
+import { displayName } from "@/lib/profile";
 import { useTheme } from "./ui/Theme";
 
 // Pages set their breadcrumb trail, e.g. [{label:"My Trips", href:"/trips/"}, {label:"Goa"}].
@@ -114,6 +115,7 @@ export default function AppShell({ children }) {
   }
 
   const email = user.email || "";
+  const name = displayName(user);
   return (
     <CrumbContext.Provider value={setCrumbs}>
       <a href="#main" className="sr-only">Skip to content</a>
@@ -162,14 +164,15 @@ export default function AppShell({ children }) {
               <ThemeButton />
               <Menu label="Account" trigger={(p) => (
                 <button {...p} className="icon-btn" style={{ width: "auto", padding: 2, borderRadius: 999 }} aria-label="Account menu">
-                  <Avatar name={email} tone={0} />
+                  <Avatar name={name} tone={0} />
                 </button>
               )}>
                 {(close) => (
                   <>
                     <div className="menu-head">
                       <div className="xs muted">Signed in as</div>
-                      <div className="strong truncate small">{email}</div>
+                      <div className="strong truncate small">{name}</div>
+                      {name !== email && <div className="xs muted truncate">{email}</div>}
                     </div>
                     <div className="menu-sep" />
                     <Link href="/settings/" className="menu-item" onClick={close}><Icon name="settings" /> Profile &amp; Settings</Link>
