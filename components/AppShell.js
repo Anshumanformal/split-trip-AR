@@ -23,6 +23,7 @@ export const useBreadcrumbs = (crumbs) => {
 
 const NAV = [
   { href: "/trips/", label: "My Trips", icon: "map", match: (p) => p.startsWith("/trips") || p.startsWith("/trip/") },
+  { href: "/people/", label: "My people", icon: "users", match: (p) => p.startsWith("/people") },
 ];
 const SIDEBAR_KEY = "splittrip-sidebar";
 

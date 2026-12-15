@@ -1031,3 +1031,86 @@ test("upi: editable links add a missing UPI ID only; readonly, locked and other 
   assert.match(await errOf(viaLink(f.editable.token, f.p2, "ravi@ybl")), LOCKED);
   assert.match(await errOf(alice.from("people").update({ upi_id: "ravi@ybl" }).eq("id", f.p2)), LOCKED);
 });
+
+// ---------- My people (contacts) ----------
+
+const contactsOf = async (c) => ok(await c.from("contacts").select("id,name,family,upi_id").order("name"));
+const byName = (rows, name) => rows.find((r) => r.name === name);
+
+test("my people: private to each user, normalized, unique by name", { skip }, async () => {
+  const [carol, dave] = await Promise.all([signUp(), signUp()]);
+  const asha = ok(await carol.from("contacts").insert({ name: "  Asha   K ", family: " Iyer  family ", upi_id: " Asha@YBL " }).select("*").single());
+  assert.deepEqual([asha.name, asha.family, asha.upi_id], ["Asha K", "Iyer family", "asha@ybl"]);
+  assert.match(await errOf(carol.from("contacts").insert({ name: "asha k" })), /duplicate key/);
+  assert.match(await errOf(carol.from("contacts").insert({ name: "Ravi", upi_id: "ravi" })), /valid UPI ID/);
+  assert.match(await errOf(carol.from("contacts").insert({ name: "   " })), /1 to 40/);
+  // Others can't see, change, delete or plant rows in someone's list; anonymous users get nothing.
+  assert.equal((await contactsOf(dave)).length, 0);
+  assert.equal(ok(await dave.from("contacts").update({ name: "Hacked" }).eq("id", asha.id).select("id")).length, 0);
+  ok(await dave.from("contacts").delete().eq("id", asha.id));
+  const { data: { user: carolUser } } = await carol.auth.getUser();
+  assert.match(await errOf(dave.from("contacts").insert({ name: "Planted", owner_id: carolUser.id })), /row-level security/);
+  assert.ok((await anon.from("contacts").select("id")).error || !(await anon.from("contacts").select("id")).data.length);
+  assert.deepEqual((await contactsOf(carol)).map((r) => r.name), ["Asha K"]);
+  // Editing doesn't need the name to change; removing works.
+  ok(await carol.from("contacts").update({ family: null }).eq("id", asha.id));
+  ok(await carol.from("contacts").delete().eq("id", asha.id));
+  assert.equal((await contactsOf(carol)).length, 0);
+});
+
+test("my people: the owner's trip people are saved automatically; share-link additions aren't", { skip }, async () => {
+  const carol = await signUp();
+  const t1 = ok(await carol.from("trips").insert({ name: "Ooty" }).select("id").single()).id;
+  const [ravi] = ok(await carol.from("people").insert([{ trip_id: t1, name: "Ravi", family: "Kumar", upi_id: "ravi@ybl" }, { trip_id: t1, name: "Meera" }]).select("id"));
+  let list = await contactsOf(carol);
+  assert.deepEqual(list.map((r) => [r.name, r.family, r.upi_id]), [["Meera", null, null], ["Ravi", "Kumar", "ravi@ybl"]]);
+  // A newer family or UPI ID replaces the saved one; an empty one never clears it.
+  const t2 = ok(await carol.from("trips").insert({ name: "Coorg" }).select("id").single()).id;
+  ok(await carol.from("people").insert({ trip_id: t2, name: " ravi ", family: "Sharma" }));
+  ok(await carol.from("people").update({ upi_id: "ravi.new@okaxis" }).eq("id", ravi.id));
+  ok(await carol.from("people").update({ family: null, upi_id: null }).eq("id", ravi.id));
+  list = await contactsOf(carol);
+  assert.equal(list.length, 2);
+  assert.deepEqual([byName(list, "Ravi").family, byName(list, "Ravi").upi_id], ["Sharma", "ravi.new@okaxis"]);
+  // Someone removed from My people comes back only if added to a trip again.
+  ok(await carol.from("contacts").delete().eq("name", "Meera"));
+  assert.equal(byName(await contactsOf(carol), "Meera"), undefined);
+  // People added through a share link (editable) aren't saved.
+  const link = ok(await carol.from("share_links").insert({ trip_id: t1, permission: "editable" }).select("token").single());
+  ok(await anon.rpc("trip_add_person", { p_token: link.token, p_name: "Stranger", p_family: null }));
+  assert.equal(byName(await contactsOf(carol), "Stranger"), undefined);
+  // An imported trip adds new people but only fills in missing details of saved ones.
+  const file = JSON.parse(JSON.stringify(buildTripExport({
+    trip: { name: "Imported" }, expenses: [],
+    people: [{ id: "a", name: "Ravi", family: "Other" }, { id: "b", name: "Newbie", family: "Fresh" }],
+  })));
+  ok(await carol.rpc("import_trip", { p_data: file }));
+  list = await contactsOf(carol);
+  assert.equal(byName(list, "Ravi").family, "Sharma");
+  assert.equal(byName(list, "Newbie").family, "Fresh");
+  // Another user's trips never touch Carol's list.
+  const dave = await signUp();
+  const t3 = ok(await dave.from("trips").insert({ name: "Dave's" }).select("id").single()).id;
+  ok(await dave.from("people").insert({ trip_id: t3, name: "DaveOnly" }));
+  assert.equal(byName(await contactsOf(carol), "DaveOnly"), undefined);
+  assert.deepEqual((await contactsOf(dave)).map((r) => r.name), ["DaveOnly"]);
+});
+
+test("my people: adding several people to a trip is all or none", { skip }, async () => {
+  const carol = await signUp();
+  const tripId = ok(await carol.from("trips").insert({ name: "Bulk" }).select("id").single()).id;
+  ok(await carol.from("people").insert({ trip_id: tripId, name: "Asha" }));
+  // One name already on the trip: nobody is added.
+  assert.match(await errOf(carol.from("people").insert(["Bala", "asha"].map((name) => ({ trip_id: tripId, name })))), /duplicate key/);
+  // Over the 50-person limit: nobody is added.
+  const many = Array.from({ length: 50 }, (_, i) => ({ trip_id: tripId, name: `P${i}` }));
+  assert.match(await errOf(carol.from("people").insert(many)), /maximum of 50 people/);
+  assert.equal(ok(await carol.from("people").select("id").eq("trip_id", tripId)).length, 1);
+  // A valid batch keeps family and UPI ID, and can be removed again in one go (the bulk Undo).
+  const added = ok(await carol.from("people").insert([
+    { trip_id: tripId, name: "Bala", family: "Iyer", upi_id: "bala@ybl" }, { trip_id: tripId, name: "Chitra", family: "Iyer" },
+  ]).select("id,family,upi_id"));
+  assert.deepEqual(added.map((p) => [p.family, p.upi_id]), [["Iyer", "bala@ybl"], ["Iyer", null]]);
+  ok(await carol.from("people").delete().eq("trip_id", tripId).in("id", added.map((p) => p.id)));
+  assert.equal(ok(await carol.from("people").select("id").eq("trip_id", tripId)).length, 1);
+});

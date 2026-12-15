@@ -311,6 +311,29 @@ export default function TripView({ api, onDeleted, initialNotice = null, onLoade
         toast(`${p.name} removed.`);
       });
     }),
+    // Owner only: several people picked from My people, added all at once with a single Undo.
+    addPeople: (list) => write(async () => {
+      let added;
+      try {
+        added = await api.addPeople(list.map((c) => ({ name: c.name, family: normFamily(c.family) || null, upiId: c.upiId })));
+      } catch (e) {
+        throw /duplicate key|people_trip_name_uniq/i.test(e.message)
+          ? new Error("Someone you picked was just added to this trip by someone else. The list has been refreshed; try again.") : e;
+      }
+      setPeople((ps) => [...ps, ...added]);
+      const label = added.length === 1 ? added[0].name : `${added.length} people`;
+      undoable(`${label} added.`, async () => {
+        const fresh = await fetchLatest();
+        const used = added.filter((p) => fresh.expenses.some((e) => e.paidBy === p.id || e.splitAmong.includes(p.id)));
+        if (used.length) {
+          throw new Error(`${used.map((p) => p.name).join(", ")} ${used.length === 1 ? "is" : "are"} now part of some expenses, so they can't be removed automatically.`);
+        }
+        const ids = new Set(added.filter((p) => fresh.people.some((x) => x.id === p.id)).map((p) => p.id));
+        if (ids.size) await api.removePeople([...ids]);
+        setPeople((ps) => ps.filter((x) => !ids.has(x.id)));
+        toast(`${label} removed.`);
+      });
+    }),
     removePerson: (id) => write(async () => {
       const p = people.find((x) => x.id === id);
       await api.removePerson(id);
@@ -719,7 +742,7 @@ export default function TripView({ api, onDeleted, initialNotice = null, onLoade
           {activeTab === "people" && (
             <People
               people={people} expenses={expenses} canAdd={canEdit} canManage={canDelete}
-              onAdd={actions.addPerson} onRemove={actions.removePerson} onSetFamily={actions.setFamily}
+              onAdd={actions.addPerson} onAddMany={isOwner ? actions.addPeople : undefined} onRemove={actions.removePerson} onSetFamily={actions.setFamily}
               canEditUpi={canEdit} onSetUpi={actions.setUpi}
             />
           )}

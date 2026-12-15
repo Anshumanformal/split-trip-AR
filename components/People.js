@@ -10,6 +10,7 @@ import { Avatar, EmptyState } from "./ui/Primitives";
 import { familyIndex, familyLabel, familyNames, headcount } from "./families";
 import FamilyPicker, { resolveFamily } from "./FamilyPicker";
 import { normUpi, upiError } from "@/lib/upi";
+import ContactPicker from "./ContactPicker";
 
 // Inline editor for a person's UPI ID (where they receive settle-up payments).
 // canClear (owner): an empty value removes the saved UPI ID.
@@ -95,7 +96,8 @@ function FamilyEditor({ person, names, onSave, onClose }) {
 // canAdd: add people (owner or editable link, open trip). New people can be put in a family.
 // canManage (owner, open trip): remove people and change an existing person's family.
 // canEditUpi (owner or editable link, open trip): add UPI IDs; only the owner (canManage) can change or remove one.
-export default function People({ people, expenses, canAdd = true, canManage, onAdd, onRemove, onSetFamily, canEditUpi, onSetUpi }) {
+// onAddMany (owner, open trip): add several people picked from My people.
+export default function People({ people, expenses, canAdd = true, canManage, onAdd, onAddMany, onRemove, onSetFamily, canEditUpi, onSetUpi }) {
   const confirm = useConfirm();
   const toast = useToast();
   const [name, setName] = useState("");
@@ -105,6 +107,7 @@ export default function People({ people, expenses, canAdd = true, canManage, onA
   const [busy, setBusy] = useState(false);
   const [editingFamily, setEditingFamily] = useState(null); // person id
   const [editingUpi, setEditingUpi] = useState(null); // person id
+  const [picking, setPicking] = useState(false);
   const totals = computeTotals(people, spendingOnly(expenses));
   const familyTotals = computeFamilyTotals(people, totals);
   const fam = familyIndex(people);
@@ -205,13 +208,21 @@ export default function People({ people, expenses, canAdd = true, canManage, onA
           </p>
         </div>
         {canAdd && (
-          <form onSubmit={submit} className="people-add">
-            <input aria-label="Person's name" placeholder="Add a person (e.g. your name)" maxLength={40} value={name} onChange={(e) => { setName(e.target.value); setError(""); }} />
-            <FamilyPicker aria-label="Family (optional)" placeholder="Family: select or create (optional)" inputRef={familyRef} names={names} value={family} onChange={(v) => { setFamily(v); setError(""); }} />
-            <button className="btn btn-secondary" disabled={busy || !name.trim()}><Icon name="userPlus" size={16} /> Add</button>
-          </form>
+          <div className="people-head-actions">
+            {onAddMany && (
+              <button type="button" className="btn btn-primary" onClick={() => setPicking(true)}>
+                <Icon name="users" size={16} /> Add from My people
+              </button>
+            )}
+            <form onSubmit={submit} className="people-add">
+              <input aria-label="Person's name" placeholder={onAddMany ? "Or type a new name" : "Add a person (e.g. your name)"} maxLength={40} value={name} onChange={(e) => { setName(e.target.value); setError(""); }} />
+              <FamilyPicker aria-label="Family (optional)" placeholder="Family: select or create (optional)" inputRef={familyRef} names={names} value={family} onChange={(v) => { setFamily(v); setError(""); }} />
+              <button className="btn btn-secondary" disabled={busy || !name.trim()}><Icon name="userPlus" size={16} /> Add</button>
+            </form>
+          </div>
         )}
       </div>
+      {picking && <ContactPicker people={people} onAdd={onAddMany} onClose={() => setPicking(false)} />}
       {error && <div style={{ padding: "var(--space-3) var(--space-5) 0" }}><div className="alert alert-error" role="alert"><Icon name="alert" /><div className="alert-body">{error}</div></div></div>}
       {people.length ? (
         <ul className="people-list">
@@ -236,7 +247,7 @@ export default function People({ people, expenses, canAdd = true, canManage, onA
         </ul>
       ) : (
         <EmptyState icon="users" title="No one here yet">
-          {canAdd ? "Add everyone who shares expenses on this trip. Put family members under the same family name." : "The trip owner hasn't added anyone yet."}
+          {canAdd ? (onAddMany ? "Pick people from My people, or type a new name. Put family members under the same family name." : "Add everyone who shares expenses on this trip. Put family members under the same family name.") : "The trip owner hasn't added anyone yet."}
         </EmptyState>
       )}
     </div>

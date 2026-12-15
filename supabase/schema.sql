@@ -400,6 +400,126 @@ create policy "owner expenses" on public.expenses for all to authenticated
   using (exists (select 1 from public.trips t where t.id = trip_id and t.owner_id = auth.uid() and t.deleted_at is null))
   with check (exists (select 1 from public.trips t where t.id = trip_id and t.owner_id = auth.uid() and t.deleted_at is null));
 
+-- ======================= My people (contacts) =======================
+-- Each signed-in user's private list of people, reused across all their trips: pick people from
+-- it to add them to a trip in bulk (name, family and UPI ID come along). Never visible to share links.
+-- Filled automatically: anyone the owner adds to one of their own trips is remembered here
+-- (see people_to_contacts), and existing trips are copied in once (contacts_backfill below).
+create table if not exists public.contacts (
+  id uuid primary key default gen_random_uuid(),
+  owner_id uuid not null default auth.uid() references auth.users on delete cascade,
+  name text not null check (char_length(name) between 1 and 40),
+  family text check (family is null or char_length(family) between 1 and 40),
+  upi_id text check (upi_id is null or (char_length(upi_id) <= 100 and upi_id ~ '^[a-z0-9._-]{2,}@[a-z][a-z0-9.-]{1,63}$')),
+  created_at timestamptz not null default now()
+);
+create unique index if not exists contacts_owner_name_uniq on public.contacts (owner_id, lower(trim(name)));
+
+-- Same clean-up as people_normalize, plus the name (trimmed, inner spaces collapsed).
+-- Max 500 per user (only checked for signed-in callers, so the one-time backfill never fails).
+create or replace function public.contacts_normalize()
+returns trigger language plpgsql set search_path = public as $$
+begin
+  new.name := btrim(regexp_replace(coalesce(new.name, ''), '\s+', ' ', 'g'));
+  if char_length(new.name) not between 1 and 40 then
+    raise exception 'Name must be 1 to 40 characters';
+  end if;
+  new.family := nullif(btrim(regexp_replace(new.family, '\s+', ' ', 'g')), '');
+  if char_length(new.family) > 40 then
+    raise exception 'Family name must be at most 40 characters';
+  end if;
+  new.upi_id := nullif(lower(btrim(new.upi_id)), '');
+  if new.upi_id is not null and (char_length(new.upi_id) > 100
+      or new.upi_id !~ '^[a-z0-9._-]{2,}@[a-z][a-z0-9.-]{1,63}$') then
+    raise exception 'Enter a valid UPI ID, like name@okaxis';
+  end if;
+  if tg_op = 'INSERT' and auth.uid() is not null then
+    perform pg_advisory_xact_lock(hashtext('contacts:' || new.owner_id::text));
+    if (select count(*) from contacts where owner_id = new.owner_id) >= 500 then
+      raise exception 'My people can hold up to 500 people. Remove some first.';
+    end if;
+  end if;
+  return new;
+end;
+$$;
+
+drop trigger if exists contacts_normalize on public.contacts;
+create trigger contacts_normalize before insert or update on public.contacts
+  for each row execute function public.contacts_normalize();
+
+revoke all on public.contacts from public, anon;
+grant select, insert, update, delete on public.contacts to authenticated;
+alter table public.contacts enable row level security;
+drop policy if exists "own contacts" on public.contacts;
+create policy "own contacts" on public.contacts for all to authenticated
+  using (owner_id = auth.uid()) with check (owner_id = auth.uid());
+
+-- Remembers people the owner adds to (or edits in) their own trips. A newer family or UPI ID
+-- replaces the saved one (it never clears it); an imported trip only fills in missing details.
+-- People added through share links (by anyone, even the owner) are not remembered.
+create or replace function public.people_to_contacts()
+returns trigger language plpgsql security definer set search_path = public, pg_temp as $$
+declare
+  v_owner uuid;
+  v_fill_only boolean := coalesce(current_setting('app.activity_off', true), '') = 'on';
+  v_name text := btrim(regexp_replace(new.name, '\s+', ' ', 'g'));
+  v_family text := new.family;
+  v_upi text := new.upi_id;
+begin
+  if coalesce(current_setting('app.actor', true), '') = 'link' or auth.uid() is null then
+    return null;
+  end if;
+  select owner_id into v_owner from trips where id = new.trip_id;
+  if v_owner is distinct from auth.uid() then
+    return null;
+  end if;
+  if tg_op = 'UPDATE' then
+    -- Only what was just changed counts as newer (so an older trip can't re-assert stale details).
+    if new.family is not distinct from old.family then v_family := null; end if;
+    if new.upi_id is not distinct from old.upi_id then v_upi := null; end if;
+    if v_family is null and v_upi is null then
+      return null;
+    end if;
+  end if;
+  update contacts c set
+    family = case when v_fill_only then coalesce(c.family, v_family) else coalesce(v_family, c.family) end,
+    upi_id = case when v_fill_only then coalesce(c.upi_id, v_upi) else coalesce(v_upi, c.upi_id) end
+  where c.owner_id = v_owner and lower(c.name) = lower(v_name)
+    and (c.family is distinct from coalesce(v_family, c.family) or c.upi_id is distinct from coalesce(v_upi, c.upi_id));
+  if tg_op = 'INSERT' and not exists (select 1 from contacts where owner_id = v_owner and lower(name) = lower(v_name))
+     and (select count(*) from contacts where owner_id = v_owner) < 500 then
+    insert into contacts (owner_id, name, family, upi_id) values (v_owner, v_name, new.family, new.upi_id)
+    on conflict do nothing;
+  end if;
+  return null;
+end;
+$$;
+revoke all on function public.people_to_contacts() from public, anon, authenticated;
+
+drop trigger if exists people_to_contacts on public.people;
+create trigger people_to_contacts after insert or update on public.people
+  for each row execute function public.people_to_contacts();
+
+-- One-time migrations (so re-running this script never redoes them, e.g. re-adding people
+-- someone has since removed from My people).
+create table if not exists public.app_migrations (name text primary key, ran_at timestamptz not null default now());
+revoke all on public.app_migrations from public, anon, authenticated;
+alter table public.app_migrations enable row level security;
+
+do $$
+begin
+  if not exists (select 1 from public.app_migrations where name = 'contacts_backfill') then
+    insert into public.contacts (owner_id, name, family, upi_id, created_at)
+    select distinct on (t.owner_id, lower(btrim(regexp_replace(p.name, '\s+', ' ', 'g'))))
+           t.owner_id, p.name, p.family, p.upi_id, p.created_at
+    from public.people p join public.trips t on t.id = p.trip_id
+    where t.deleted_at is null
+    order by t.owner_id, lower(btrim(regexp_replace(p.name, '\s+', ' ', 'g'))), p.created_at desc
+    on conflict do nothing;
+    insert into public.app_migrations (name) values ('contacts_backfill');
+  end if;
+end $$;
+
 -- ======================= Activity log =======================
 -- Who changed what and when, per trip. Written only by the triggers below (never directly),
 -- readable only by the trip's owner. Never stores tokens or emails.
