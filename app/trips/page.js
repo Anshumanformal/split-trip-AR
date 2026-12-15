@@ -9,6 +9,7 @@ import ImportTrip from "@/components/ImportTrip";
 import NewTripButton from "@/components/NewTripButton";
 import { CombinedReportButton } from "@/components/ReportButtons";
 import TripCard from "@/components/TripCard";
+import TrashList from "@/components/TrashList";
 import Icon from "@/components/ui/Icon";
 import { Alert, EmptyState, Skeleton } from "@/components/ui/Primitives";
 
@@ -23,7 +24,7 @@ const SORTS = {
 export default function Trips() {
   const { session } = useRequireAuth();
   const router = useRouter();
-  const { trips, error } = useTrips(session);
+  const { trips, error, reload } = useTrips(session);
   const [query, setQuery] = useState("");
   const [status, setStatus] = useState("all");
   const [sort, setSort] = useState("newest");
@@ -97,6 +98,8 @@ export default function Trips() {
       ) : (
         <div className="trip-grid">{visible.map((t) => <TripCard key={t.id} trip={t} />)}</div>
       )}
+
+      {trips !== null && <TrashList refreshKey={trips} onRestored={reload} />}
     </>
   );
 }

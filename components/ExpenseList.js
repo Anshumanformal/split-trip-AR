@@ -1,6 +1,7 @@
 "use client";
 
 import { money } from "@/lib/format";
+import { CATEGORIES, NO_CATEGORY, categoryColor, categoryLabel, isCategory } from "@/lib/categories";
 import Icon from "./ui/Icon";
 import { useConfirm } from "./ui/Confirm";
 import { familyIndex } from "./families";
@@ -12,6 +13,34 @@ function DateTile({ iso }) {
       <div className="m">{d.toLocaleDateString("en-IN", { month: "short" })}</div>
       <div className="d">{d.getDate()}</div>
     </div>
+  );
+}
+
+export function CategoryTag({ category }) {
+  if (!isCategory(category)) return null;
+  return (
+    <span className="cat-tag">
+      <span className="cat-dot" style={{ background: categoryColor(category) }} aria-hidden="true" />
+      {categoryLabel(category)}
+    </span>
+  );
+}
+
+// Category filter for the expense list (value "" = all; pair with matchesCategory from lib/categories).
+// Lists only categories that are used, and renders nothing until at least one expense has a category.
+export function CategoryFilter({ expenses, value, onChange }) {
+  const spend = expenses.filter((e) => e.kind !== "settlement");
+  const count = (key) => spend.filter((e) => (key === NO_CATEGORY ? !isCategory(e.category) : e.category === key)).length;
+  const used = CATEGORIES.filter((c) => count(c.key));
+  if (!used.length && !value) return null;
+  const none = count(NO_CATEGORY);
+  return (
+    <select className="select-sm cat-filter" aria-label="Filter by category" value={value} onChange={(e) => onChange(e.target.value)}>
+      <option value="">All categories</option>
+      {used.map((c) => <option key={c.key} value={c.key}>{c.label} ({count(c.key)})</option>)}
+      {(none > 0 || value === NO_CATEGORY) && <option value={NO_CATEGORY}>Uncategorised ({none})</option>}
+      {value && value !== NO_CATEGORY && !used.some((c) => c.key === value) && <option value={value}>{categoryLabel(value)} (0)</option>}
+    </select>
   );
 }
 
@@ -69,6 +98,7 @@ export default function ExpenseList({ people, expenses, canEdit, canDelete, canU
               {showSource && e.addedVia === "link" && <span className="badge badge-info"><Icon name="link" size={11} /> via link</span>}
             </div>
             <div className="expense-sub">
+              {isCategory(e.category) && <><CategoryTag category={e.category} />{" · "}</>}
               Paid by <strong className="strong">{name(e.paidBy)}</strong>
               {familyOf(e.paidBy) && <span className="family-tag">{familyOf(e.paidBy)}</span>}
               {" · "}

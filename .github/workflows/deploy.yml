@@ -1,21 +1,43 @@
-name: Deploy to GitHub Pages
+name: Test and deploy to GitHub Pages
 
 on:
   push:
     branches: [main]
+  pull_request:
   workflow_dispatch:
 
 permissions:
   contents: read
-  pages: write
-  id-token: write
 
+# PR runs replace older runs of the same PR; pushes to main are never cancelled here.
 concurrency:
-  group: pages
-  cancel-in-progress: true
+  group: ci-${{ github.workflow }}-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 jobs:
+  test:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 22
+          cache: npm
+      - run: npm ci
+      # Catches build errors on PRs. No Supabase env needed: the app renders its "not configured" screen.
+      - run: npm run build
+      - uses: supabase/setup-cli@v3
+        with:
+          version: ^3
+      # Unit tests plus DB integration tests against a throwaway local Supabase (schema applied twice).
+      - run: bash scripts/ci-db-test.sh
+        env:
+          CI_DB_SCRATCH: ${{ runner.temp }}/supabase-ci
+
   build:
+    needs: test
+    if: github.event_name != 'pull_request'
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v7
@@ -42,7 +64,15 @@ jobs:
 
   deploy:
     needs: build
+    if: github.event_name != 'pull_request'
     runs-on: ubuntu-latest
+    permissions:
+      pages: write
+      id-token: write
+    # Deploys queue one after another instead of cancelling each other mid-deploy.
+    concurrency:
+      group: pages
+      cancel-in-progress: false
     environment:
       name: github-pages
       url: ${{ steps.deployment.outputs.page_url }}

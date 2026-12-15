@@ -79,7 +79,7 @@ export default function ImportTrip({ existingNames = [], onImported, className =
               <>
                 <div className="preview-grid">
                   <StatCard label="Dates" value={p.from ? (p.from === p.to ? prettyDate(p.from) : `${prettyDate(p.from)} – ${prettyDate(p.to)}`) : "No expenses"} />
-                  <StatCard label="Expenses" value={p.expenseCount} />
+                  <StatCard label="Expenses" value={p.expenseCount} sub={p.categorised ? `${p.categorised} with a category` : undefined} />
                   <StatCard label="Total spent" value={money(p.total)} />
                   <StatCard
                     label="People" value={p.people.length}

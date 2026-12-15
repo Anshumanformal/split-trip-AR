@@ -679,3 +679,316 @@ test("families: a partial family payment doesn't lock; people without a family s
   assert.match(await errOf(alice.rpc("trip_mark_paid", { p_trip: f.tripId, p_from: solo, p_to: f.a, p_amount: 100.01 })), /Balances have changed/);
   assert.equal(ok(await alice.rpc("trip_mark_paid", { p_trip: f.tripId, p_from: solo, p_to: f.a, p_amount: 100 })).trip.is_locked, true);
 });
+
+// ---------- Share-link rate limits ----------
+
+async function linkFixture(name) {
+  const tripId = ok(await alice.from("trips").insert({ name }).select("id").single()).id;
+  const [p1, p2] = ok(await alice.from("people").insert(["Asha", "Ravi"].map((n) => ({ trip_id: tripId, name: n }))).select("id"));
+  const links = ok(await alice.from("share_links").insert([{ trip_id: tripId, permission: "editable" }, { trip_id: tripId, permission: "editable" }]).select("id,token"));
+  return { tripId, p1: p1.id, p2: p2.id, link: links[0], other: links[1] };
+}
+
+const TOO_MANY_WRITES = /Too many changes from this link/;
+const TOO_MANY_READS = /Too many requests for this link/;
+
+test("rate limit: a link can make 30 changes a minute; other links aren't affected", { skip }, async () => {
+  const f = await linkFixture("Rate writes");
+  for (let i = 0; i < 30; i++) ok(await addViaLink(f.link.token, f, `W${i}`));
+  const msg = await errOf(addViaLink(f.link.token, f, "One too many"));
+  assert.match(msg, TOO_MANY_WRITES);
+  assert.doesNotMatch(msg, /invalid|revoked/i); // the client treats those words as "access lost"
+  assert.match(await errOf(anon.rpc("trip_add_person", { p_token: f.link.token, p_name: "Late" })), TOO_MANY_WRITES);
+  // Reads are counted separately, and the other link of the same trip still works.
+  assert.equal(ok(await anon.rpc("trip_by_token", { p_token: f.link.token })).expenses.length, 30);
+  ok(await addViaLink(f.other.token, f, "Other link"));
+  // The owner isn't rate limited.
+  ok(await alice.from("expenses").insert({ trip_id: f.tripId, description: "Owner", amount: 1, paid_by: f.p1, expense_date: "2026-12-12", split_among: [f.p1] }));
+});
+
+test("rate limit: a link can be read 120 times a minute", { skip }, async () => {
+  const f = await linkFixture("Rate reads");
+  for (let i = 0; i < 6; i++) {
+    const batch = await Promise.all(Array.from({ length: 20 }, () => anon.rpc("trip_by_token", { p_token: f.link.token })));
+    for (const r of batch) ok(r);
+  }
+  const msg = await errOf(anon.rpc("trip_by_token", { p_token: f.link.token }));
+  assert.match(msg, TOO_MANY_READS);
+  assert.doesNotMatch(msg, /invalid|revoked/i);
+  ok(await anon.rpc("trip_by_token", { p_token: f.other.token }));
+  ok(await addViaLink(f.link.token, f, "Writes still allowed"));
+  // Nobody can see or reset the counters.
+  assert.match(await errOf(anon.from("link_rate_limits").select("*")), /permission denied/);
+  assert.match(await errOf(alice.from("link_rate_limits").delete().eq("link_id", f.link.id)), /permission denied/);
+});
+
+// ---------- Size limits for every writer ----------
+
+test("limits: the owner can't add a 51st person or a 2001st expense either", { skip }, async () => {
+  const tripId = ok(await alice.from("trips").insert({ name: "Big trip" }).select("id").single()).id;
+  const ppl = ok(await alice.from("people").insert(Array.from({ length: 50 }, (_, i) => ({ trip_id: tripId, name: `P${i}` }))).select("id"));
+  assert.match(await errOf(alice.from("people").insert({ trip_id: tripId, name: "P50" })), /maximum of 50 people/);
+  const a = ppl[0].id;
+  const row = (i) => ({ trip_id: tripId, description: `E${i}`, amount: 1, paid_by: a, expense_date: "2026-12-12", split_among: [a] });
+  assert.match(await errOf(alice.from("expenses").insert(Array.from({ length: 2001 }, (_, i) => row(i)))), /maximum of 2000 expenses/);
+  ok(await alice.from("expenses").insert(Array.from({ length: 2000 }, (_, i) => row(i))));
+  assert.match(await errOf(alice.from("expenses").insert(row(2000))), /maximum of 2000 expenses/);
+  const token = ok(await alice.from("share_links").insert({ trip_id: tripId, permission: "editable" }).select("token").single()).token;
+  assert.match(await errOf(anon.rpc("trip_add_expense", {
+    p_token: token, p_description: "Link", p_amount: 1, p_paid_by: a, p_date: "2026-12-12", p_split_among: [a], p_shares: null,
+  })), /maximum of 2000 expenses/);
+  assert.match(await errOf(anon.rpc("trip_add_person", { p_token: token, p_name: "Late" })), /maximum of 50 people/);
+  assert.equal(ok(await alice.from("people").select("id").eq("trip_id", tripId)).length, 50);
+  ok(await alice.rpc("trash_trip", { p_trip: tripId }));
+  ok(await alice.rpc("purge_trip", { p_trip: tripId }));
+});
+
+// ---------- Trash ----------
+
+test("trash: a trashed trip (even locked) disappears everywhere and its links stop working", { skip }, async () => {
+  const f = await linkFixture("Trash me");
+  ok(await alice.from("expenses").insert({ trip_id: f.tripId, description: "Bus", amount: 10, paid_by: f.p1, expense_date: "2026-12-12", split_among: [f.p1, f.p2] }));
+  ok(await alice.from("trips").update({ is_locked: true }).eq("id", f.tripId));
+  assert.match(await errOf(bob.rpc("trash_trip", { p_trip: f.tripId })), /only the trip admin/);
+  assert.match(await errOf(anon.rpc("trash_trip", { p_trip: f.tripId })), /permission denied/);
+  ok(await alice.rpc("trash_trip", { p_trip: f.tripId }));
+  assert.match(await errOf(alice.rpc("trash_trip", { p_trip: f.tripId })), /no longer exists/);
+
+  for (const table of ["trips", "people", "expenses", "share_links", "trip_activity"]) {
+    const col = table === "trips" ? "id" : "trip_id";
+    assert.equal(ok(await alice.from(table).select("id").eq(col, f.tripId)).length, 0, table);
+  }
+  // The owner can't bring it back or change it by writing to the table directly.
+  assert.equal(ok(await alice.from("trips").update({ deleted_at: null }).eq("id", f.tripId).select("id")).length, 0);
+  const sneaky = ok(await alice.from("trips").insert({ name: "Sneaky", deleted_at: new Date().toISOString(), deleted_by: f.p1 }).select("*").single());
+  assert.deepEqual([sneaky.deleted_at, sneaky.deleted_by], [null, null]);
+  ok(await alice.from("trips").delete().eq("id", sneaky.id));
+  assert.match(await errOf(anon.rpc("trip_by_token", { p_token: f.link.token })), /invalid or has been revoked/);
+  assert.match(await errOf(addViaLink(f.link.token, f)), /invalid or has been revoked/);
+  assert.match(await errOf(alice.rpc("trip_mark_paid", { p_trip: f.tripId, p_from: f.p2, p_to: f.p1, p_amount: 5 })), /Only the trip admin/);
+
+  const list = ok(await alice.rpc("trashed_trips"));
+  const t = list.find((x) => x.id === f.tripId);
+  assert.equal(t.name, "Trash me");
+  assert.equal(t.people_count, 2);
+  assert.equal(t.expense_count, 1);
+  assert.equal(Date.parse(t.purge_at) - Date.parse(t.deleted_at), 30 * 86400_000);
+  assert.ok(list.every((x, i) => i === 0 || x.deleted_at <= list[i - 1].deleted_at), "newest first");
+  assert.equal(ok(await bob.rpc("trashed_trips")).filter((x) => x.id === f.tripId).length, 0);
+  assert.match(await errOf(bob.rpc("restore_trip", { p_trip: f.tripId })), /no longer in the trash/);
+  assert.match(await errOf(bob.rpc("purge_trip", { p_trip: f.tripId })), /not in the trash/);
+});
+
+test("trash: restoring brings back the trip, its data, lock and links", { skip }, async () => {
+  const f = await linkFixture("Restore me");
+  ok(await alice.from("trips").update({ is_locked: true }).eq("id", f.tripId));
+  ok(await alice.rpc("trash_trip", { p_trip: f.tripId }));
+  ok(await alice.rpc("restore_trip", { p_trip: f.tripId }));
+  assert.match(await errOf(alice.rpc("restore_trip", { p_trip: f.tripId })), /no longer in the trash/);
+  const t = ok(await alice.from("trips").select("deleted_at,deleted_by,is_locked").eq("id", f.tripId).single());
+  assert.deepEqual(t, { deleted_at: null, deleted_by: null, is_locked: true });
+  ok(await alice.from("trips").update({ is_locked: false }).eq("id", f.tripId));
+  assert.match(await errOf(alice.from("trips").update({ deleted_at: new Date().toISOString() }).eq("id", f.tripId)), /row-level security/);
+  assert.equal(ok(await alice.from("people").select("id").eq("trip_id", f.tripId)).length, 2);
+  assert.equal(ok(await anon.rpc("trip_by_token", { p_token: f.link.token })).people.length, 2);
+  ok(await addViaLink(f.link.token, f, "After restore"));
+  assert.equal(ok(await alice.rpc("trashed_trips")).filter((x) => x.id === f.tripId).length, 0);
+});
+
+test("trash: delete forever only works for trips in the trash, including locked ones", { skip }, async () => {
+  const f = await linkFixture("Purge me");
+  assert.match(await errOf(alice.rpc("purge_trip", { p_trip: f.tripId })), /not in the trash/);
+  ok(await alice.from("expenses").insert({ trip_id: f.tripId, description: "Bus", amount: 10, paid_by: f.p1, expense_date: "2026-12-12", split_among: [f.p1, f.p2] }));
+  ok(await alice.from("trips").update({ is_locked: true }).eq("id", f.tripId));
+  ok(await alice.rpc("trash_trip", { p_trip: f.tripId }));
+  ok(await alice.rpc("purge_trip", { p_trip: f.tripId }));
+  assert.equal(ok(await alice.rpc("trashed_trips")).filter((x) => x.id === f.tripId).length, 0);
+  assert.match(await errOf(alice.rpc("restore_trip", { p_trip: f.tripId })), /no longer in the trash/);
+  assert.match(await errOf(anon.rpc("trip_by_token", { p_token: f.link.token })), /invalid or has been revoked/);
+});
+
+// Needs the service-role key to backdate a trashed trip (optional).
+const SERVICE_KEY = process.env.SUPABASE_TEST_SERVICE_KEY;
+test("trash: trips trashed more than 30 days ago are deleted for good", { skip: skip || (!SERVICE_KEY && "set SUPABASE_TEST_SERVICE_KEY to run") }, async () => {
+  const admin = createClient(URL, SERVICE_KEY, { auth: { persistSession: false, autoRefreshToken: false } });
+  const [old, recent] = [await linkFixture("Old trash"), await linkFixture("Recent trash")];
+  ok(await alice.rpc("trash_trip", { p_trip: old.tripId }));
+  ok(await alice.rpc("trash_trip", { p_trip: recent.tripId }));
+  const ago = (days) => new Date(Date.now() - days * 86400_000).toISOString();
+  ok(await admin.from("trips").update({ deleted_at: ago(31) }).eq("id", old.tripId));
+  ok(await admin.from("trips").update({ deleted_at: ago(29) }).eq("id", recent.tripId));
+  assert.match(await errOf(alice.rpc("restore_trip", { p_trip: old.tripId })), /no longer in the trash/);
+  const ids = ok(await alice.rpc("trashed_trips")).map((x) => x.id);
+  assert.ok(ids.includes(recent.tripId));
+  assert.ok(!ids.includes(old.tripId));
+  assert.equal(ok(await admin.from("trips").select("id").eq("id", old.tripId)).length, 0);
+  assert.equal(ok(await admin.from("trip_activity").select("id").eq("trip_id", old.tripId)).length, 0);
+  // The hourly link write limit (300) is enforced too.
+  ok(await admin.from("link_rate_limits").upsert({
+    link_id: recent.other.id, kind: "write", minute_start: new Date().toISOString(), minute_count: 0, hour_start: new Date().toISOString(), hour_count: 300,
+  }));
+  ok(await alice.rpc("restore_trip", { p_trip: recent.tripId }));
+  assert.match(await errOf(addViaLink(recent.other.token, recent)), TOO_MANY_WRITES);
+});
+
+// ---------- Activity log ----------
+
+const activity = async (c, tripId) => ok(await c.from("trip_activity").select("*").eq("trip_id", tripId).order("id"));
+
+test("activity: every kind of change is logged with who made it", { skip }, async () => {
+  const f = await linkFixture("Activity");
+  const ownerToken = f.link.token;
+  const dev = ok(await alice.from("people").insert({ trip_id: f.tripId, name: "Dev", family: "Rao" }).select("id").single()).id;
+  ok(await alice.from("people").update({ family: "Iyer" }).eq("id", dev));
+  ok(await alice.from("people").update({ name: "Dev" }).eq("id", dev)); // no real change: not logged
+  const exp = ok(await alice.from("expenses").insert({
+    trip_id: f.tripId, description: "Dinner", amount: 90, paid_by: f.p1, expense_date: "2026-12-12", split_among: [f.p1, f.p2, dev], category: "food",
+  }).select("id").single()).id;
+  ok(await alice.from("expenses").update({
+    description: "Dinner out", amount: 100, paid_by: f.p2, expense_date: "2026-12-13", split_among: [f.p1, f.p2], shares: { [f.p1]: 40, [f.p2]: 60 }, category: null,
+  }).eq("id", exp));
+  ok(await alice.from("expenses").update({ split_among: [f.p2, f.p1], shares: null }).eq("id", exp));
+  ok(await alice.from("expenses").update({ description: "Dinner out" }).eq("id", exp)); // unchanged: not logged
+  const viaLink = ok(await anon.rpc("trip_add_expense", {
+    p_token: ownerToken, p_description: "Cab", p_amount: 20, p_paid_by: f.p1, p_date: "2026-12-12", p_split_among: [f.p1, f.p2], p_shares: null, p_category: "transport",
+  }));
+  ok(await anon.rpc("trip_update_expense", {
+    p_token: ownerToken, p_id: viaLink.id, p_description: "Cab", p_amount: 20, p_paid_by: f.p1, p_date: "2026-12-12", p_split_among: [f.p1, f.p2], p_shares: null,
+  }));
+  ok(await anon.rpc("trip_add_person", { p_token: ownerToken, p_name: "Guest" }));
+  ok(await alice.from("expenses").delete().eq("id", viaLink.id));
+  ok(await alice.from("trips").update({ name: "Activity 2" }).eq("id", f.tripId));
+  ok(await alice.from("trips").update({ is_locked: true }).eq("id", f.tripId));
+  ok(await alice.from("trips").update({ is_locked: false }).eq("id", f.tripId));
+  // Dev owes nothing now; Asha owes Ravi 50, the last balance, so paying it locks the trip.
+  const pay = ok(await alice.rpc("trip_mark_paid", { p_trip: f.tripId, p_from: f.p1, p_to: f.p2, p_amount: 50 }));
+  assert.equal(pay.trip.is_locked, true);
+  ok(await alice.rpc("trip_unmark_paid", { p_expense: pay.expense.id }));
+  const ro = ok(await alice.from("share_links").insert({ trip_id: f.tripId, permission: "readonly" }).select("id").single()).id;
+  ok(await alice.from("share_links").update({ permission: "editable" }).eq("id", ro));
+  ok(await alice.from("share_links").update({ revoked_at: new Date().toISOString() }).eq("id", ro));
+  ok(await alice.from("share_links").update({ revoked_at: null }).eq("id", ro));
+  ok(await alice.rpc("trash_trip", { p_trip: f.tripId }));
+  ok(await alice.rpc("restore_trip", { p_trip: f.tripId }));
+
+  const rows = await activity(alice, f.tripId);
+  const got = rows.map((r) => [r.action, r.actor, r.link_permission, r.details]);
+  assert.deepEqual(got, [
+    ["person.added", "owner", null, { name: "Asha", family: null }],
+    ["person.added", "owner", null, { name: "Ravi", family: null }],
+    ["link.created", "owner", null, { permission: "editable" }],
+    ["link.created", "owner", null, { permission: "editable" }],
+    ["person.added", "owner", null, { name: "Dev", family: "Rao" }],
+    ["person.family_changed", "owner", null, { name: "Dev", from: "Rao", to: "Iyer" }],
+    ["expense.added", "owner", null, { description: "Dinner", amount: 90, paid_by_name: "Asha", category: "food" }],
+    ["expense.edited", "owner", null, { description: "Dinner out", changes: {
+      description: ["Dinner", "Dinner out"], amount: [90, 100], paid_by: ["Asha", "Ravi"],
+      expense_date: ["2026-12-12", "2026-12-13"], split: ["Asha, Ravi, Dev", "custom amounts"], category: ["food", null],
+    } }],
+    ["expense.edited", "owner", null, { description: "Dinner out", changes: { split: ["custom amounts", "Ravi, Asha"] } }],
+    ["expense.added", "link", "editable", { description: "Cab", amount: 20, paid_by_name: "Asha", category: "transport" }],
+    ["expense.edited", "link", "editable", { description: "Cab", changes: { category: ["transport", null] } }],
+    ["person.added", "link", "editable", { name: "Guest", family: null }],
+    ["expense.deleted", "owner", null, { description: "Cab", amount: 20, paid_by_name: "Asha", category: null }],
+    ["trip.renamed", "owner", null, { from: "Activity", to: "Activity 2" }],
+    ["trip.locked", "owner", null, { auto: false }],
+    ["trip.unlocked", "owner", null, { auto: false }],
+    ["payment.marked", "owner", null, { from_name: "Asha", to_name: "Ravi", amount: 50 }],
+    ["trip.locked", "owner", null, { auto: true }],
+    ["trip.unlocked", "owner", null, { auto: true }],
+    ["payment.unmarked", "owner", null, { from_name: "Asha", to_name: "Ravi", amount: 50 }],
+    ["link.created", "owner", null, { permission: "readonly" }],
+    ["link.permission_changed", "owner", null, { from: "readonly", to: "editable" }],
+    ["link.revoked", "owner", null, { permission: "editable" }],
+    ["link.restored", "owner", null, { permission: "editable" }],
+    ["trip.trashed", "owner", null, {}],
+    ["trip.restored", "owner", null, {}],
+  ]);
+  assert.ok(rows.every((r) => r.created_at && r.trip_id === f.tripId));
+  const text = JSON.stringify(rows);
+  assert.ok(!text.includes(ownerToken) && !text.includes("@"), "no tokens or emails");
+
+  // Only the owner can read it; nobody can write it.
+  assert.equal((await activity(bob, f.tripId)).length, 0);
+  assert.match(await errOf(anon.from("trip_activity").select("id")), /permission denied/);
+  assert.match(await errOf(alice.from("trip_activity").insert({ trip_id: f.tripId, action: "trip.renamed", actor: "owner" })), /permission denied/);
+  assert.match(await errOf(alice.from("trip_activity").update({ action: "x" }).eq("trip_id", f.tripId)), /permission denied/);
+  assert.match(await errOf(alice.from("trip_activity").delete().eq("trip_id", f.tripId)), /permission denied/);
+  assert.equal((await activity(alice, f.tripId)).length, rows.length);
+
+  // Deleting a trip with history (or a person / undoing deletes) still works.
+  ok(await alice.from("trips").delete().eq("id", f.tripId));
+});
+
+test("activity: an import writes a single trip.imported event", { skip }, async () => {
+  const file = {
+    format: "splittripar-trip", schemaVersion: 1, trip: { name: "Imported log" },
+    people: [{ key: "p1", name: "A" }, { key: "p2", name: "B" }],
+    expenses: [
+      { description: "Lunch", amount: 30, date: "2026-12-12", paidBy: "p1", split: { type: "equal", among: ["p1", "p2"] } },
+      { description: "Payment", amount: 15, date: "2026-12-12", paidBy: "p2", kind: "settlement", split: { type: "equal", among: ["p1"] } },
+    ],
+  };
+  const id = ok(await bob.rpc("import_trip", { p_data: file }));
+  const rows = await activity(bob, id);
+  assert.deepEqual(rows.map((r) => [r.action, r.actor, r.details]), [["trip.imported", "owner", { people: 2, expenses: 2 }]]);
+  // Logging is back on for later changes in other requests.
+  ok(await bob.from("trips").update({ name: "Imported log 2" }).eq("id", id));
+  assert.deepEqual((await activity(bob, id)).map((r) => r.action), ["trip.imported", "trip.renamed"]);
+  ok(await bob.rpc("trash_trip", { p_trip: id }));
+  ok(await bob.rpc("purge_trip", { p_trip: id }));
+});
+
+// ---------- Categories ----------
+
+test("categories: valid ones are stored, invalid ones and payment categories are rejected", { skip }, async () => {
+  const f = await linkFixture("Categories");
+  const base = { trip_id: f.tripId, description: "x", amount: 10, paid_by: f.p1, expense_date: "2026-12-12", split_among: [f.p1, f.p2] };
+  for (const category of ["food", "stay", "transport", "activities", "shopping", "groceries", "other", null]) {
+    assert.equal(ok(await alice.from("expenses").insert({ ...base, category }).select("category").single()).category, category);
+  }
+  assert.equal(ok(await alice.from("expenses").insert(base).select("category").single()).category, null);
+  assert.match(await errOf(alice.from("expenses").insert({ ...base, category: "fuel" })), /Invalid category/);
+  assert.match(await errOf(alice.from("expenses").insert({ ...base, kind: "settlement", split_among: [f.p2], category: "food" })), /Payments have no category/);
+  const pay = ok(await alice.from("expenses").insert({ ...base, kind: "settlement", split_among: [f.p2] }).select("*").single());
+  assert.equal(pay.category, null);
+  assert.match(await errOf(alice.from("expenses").update({ category: "food" }).eq("id", pay.id)), /Payments have no category/);
+});
+
+test("categories: share links can set, change and clear a category, and see it", { skip }, async () => {
+  const f = await linkFixture("Link categories");
+  const args = { p_token: f.link.token, p_description: "Hotel", p_amount: 100, p_paid_by: f.p1, p_date: "2026-12-12", p_split_among: [f.p1, f.p2], p_shares: null };
+  const row = ok(await anon.rpc("trip_add_expense", { ...args, p_category: "stay" }));
+  assert.equal(row.category, "stay");
+  assert.equal(ok(await anon.rpc("trip_add_expense", args)).category, null);
+  assert.match(await errOf(anon.rpc("trip_add_expense", { ...args, p_category: "bogus" })), /Invalid category/);
+  const upd = { ...args, p_id: row.id };
+  delete upd.p_category;
+  assert.equal(ok(await anon.rpc("trip_update_expense", { ...upd, p_category: "food" })).category, "food");
+  const view = ok(await anon.rpc("trip_by_token", { p_token: f.link.token }));
+  assert.equal(view.expenses.find((e) => e.id === row.id).category, "food");
+  assert.ok(view.expenses.every((e) => "category" in e));
+  assert.equal(ok(await anon.rpc("trip_update_expense", upd)).category, null); // omitted = cleared
+  assert.equal(ok(await alice.from("expenses").select("category").eq("id", row.id).single()).category, null);
+});
+
+test("categories: import keeps categories and rejects invalid ones", { skip }, async () => {
+  const file = {
+    format: "splittripar-trip", schemaVersion: 1, trip: { name: "Imported categories" },
+    people: [{ key: "p1", name: "A" }, { key: "p2", name: "B" }],
+    expenses: [
+      { description: "Lunch", amount: 30, date: "2026-12-12", paidBy: "p1", split: { type: "equal", among: ["p1", "p2"] }, category: "food" },
+      { description: "Misc", amount: 10, date: "2026-12-12", paidBy: "p1", split: { type: "equal", among: ["p1", "p2"] }, category: null },
+      { description: "Old", amount: 10, date: "2026-12-12", paidBy: "p1", split: { type: "equal", among: ["p1", "p2"] } },
+      { description: "Payment", amount: 5, date: "2026-12-12", paidBy: "p2", kind: "settlement", split: { type: "equal", among: ["p1"] }, category: "food" },
+    ],
+  };
+  const id = ok(await bob.rpc("import_trip", { p_data: file }));
+  const rows = ok(await bob.from("expenses").select("description,category").eq("trip_id", id).order("description"));
+  assert.deepEqual(rows.map((r) => [r.description, r.category]), [["Lunch", "food"], ["Misc", null], ["Old", null], ["Payment", null]]);
+  const bad = structuredClone(file);
+  bad.expenses[1].category = "fuel";
+  assert.match(await errOf(bob.rpc("import_trip", { p_data: bad })), /Expense #2: invalid category/);
+  bad.expenses[1].category = 3;
+  assert.match(await errOf(bob.rpc("import_trip", { p_data: bad })), /Expense #2: invalid category/);
+});

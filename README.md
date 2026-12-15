@@ -8,10 +8,14 @@ A simple Next.js app for splitting trip expenses.
 - The owner can change a link's permission or **revoke** it any time; revoked links stop working for good.
 - **Families:** people can be grouped into families (e.g. Sharma ×2, Iyer ×3). Expenses are still split per head (everyone counts as 1), but balances and settle-up are shown **by family**; someone without a family is a family of 1, shown by their own name. The family field is a select-or-create picker: typing "Anshu" offers the existing "Anshu family", look-alike names and typos ("Ansu") must be picked from the list or explicitly created as a new family, and names match ignoring case, spaces and a trailing "family" ("Anshu" = "Anshu family"). After updating, re-run `supabase/schema.sql` so the database groups families the same way.
 - Expenses can be split **equally** (among selected people) or by **exact amounts**.
+- **Categories** (optional): Food & drinks, Stay, Transport & fuel, Activities, Shopping, Groceries or Other. The trip Dashboard shows *Spending by category*, the Expenses tab can filter by category, and reports include a category breakdown when any expense has one. Payments never have a category.
 - See per person: **paid, share, and net (gets back / owes)** — for all time, **today**, or any date — plus suggested **settle-up** payments.
 - Owner can **edit expenses** (amount, description, date, payer, split), rename/delete trips and delete expenses/people.
 - **Mark as paid** (owner): each suggested settle-up payment has a **Mark as paid** button. It records the payback (shown as a *Settlement* in the expense list, not counted as spending) and recalculates balances. When the last balance is paid, the trip **locks automatically** (in the same database transaction). Clicked by mistake? Use **Undo** in the toast, or **Unmark** (under *Settle up* → *Marked as paid*, or on the settlement row). Unmarking removes the payment and reopens the trip if it had auto-locked, in one transaction.
-- **Mistake-proof clicks:** most actions show an **Undo** button in the toast for 10 seconds (hover to keep it open): add/edit/delete expense, add/remove person, rename, lock/unlock, mark/unmark paid, and create/change/revoke share links (a revoked link can be restored within 5 minutes). The browser **Back** button closes the open dialog instead of leaving the page. Closing an expense form with unsaved changes asks *Discard changes?*. Buttons ignore double-clicks. Deleting a trip requires typing its name and can't be undone, so export it first.
+- **Mistake-proof clicks:** most actions show an **Undo** button in the toast for 10 seconds (hover to keep it open): add/edit/delete expense, add/remove person, rename, lock/unlock, mark/unmark paid, and create/change/revoke share links (a revoked link can be restored within 5 minutes). The browser **Back** button closes the open dialog instead of leaving the page. Closing an expense form with unsaved changes asks *Discard changes?*. Buttons ignore double-clicks.
+- **Recently deleted (trash):** deleting a trip moves it to the trash (with Undo). Its share links stop working while it's there. Restore it from *Recently deleted* on My Trips within 30 days; after that it's deleted permanently. *Delete forever* requires typing the trip's name.
+- **Activity** (owner only): a per-trip log of who changed what and when: expenses, payments, people, families, rename, lock/unlock, share links, and changes made through each kind of link.
+- **Limits:** a trip can have up to 50 people and 2,000 expenses (payments included), for the owner and links alike. Each share link is rate limited (30 changes a minute and 300 an hour, 120 loads a minute) to stop abuse; hitting it just asks to wait a minute.
 - **Lock trip** (owner): once everything is settled, lock the trip to make it read-only for everyone — including the owner and Editable links. Viewing, balances and export keep working. **Unlock** restores each link's own permission.
 
 Built with Next.js (static export), plain CSS, and Supabase (Postgres + Auth).
@@ -25,14 +29,14 @@ Built with Next.js (static export), plain CSS, and Supabase (Postgres + Auth).
 - **App shell** (`components/AppShell.js`): a collapsible sidebar (a drawer on mobile), a top bar with breadcrumbs, theme switcher and account menu. Share-link pages use a minimal public header.
 - **Pages:**
   - **My Trips** (home after sign-in): search, a status filter and sorting. There is no app-wide dashboard.
-  - **Trip:** tabs for Dashboard (that trip's analytics), Expenses, Participants, Sharing and Settings.
+  - **Trip:** tabs for Dashboard (that trip's analytics), Expenses, Participants, Sharing, Activity and Settings.
   - **Profile & Settings:** account details, an optional **username** (shown instead of your email) and **mobile number**, theme and sign out. Both are saved in your Supabase account's metadata, so no database change is needed, and they are never exposed through trip links.
 - **Reports (PDF):**
   - **Report (PDF)** on a trip downloads that trip's report: totals (with a per-head average), insights, spending over time, balances, settle-up and every expense. When the trip has families, balances (with a *People* headcount column and member names), a contribution chart, settle-up and paybacks are shown family to family. Anyone who can view the trip can download it, including Readonly links and locked trips.
   - **Combined report** on My Trips is the only cross-trip analytics, made on demand. Pick the trips to include, then download a PDF with totals, insights, a trip comparison, spending over time, families/people across trips (matched by family name, or by person name for people without a family; case and spaces ignored), the largest expenses and per-trip balances with settle-up.
   - PDFs are built in the browser with `jspdf` (`lib/report.js` builds the data and `lib/reportPdf.js` draws it). Amounts are shown as "Rs" because the built-in PDF font has no ₹ sign.
 - **Theme:** Light, Dark or System, remembered per device. Animations respect reduced-motion settings.
-- Not shown because the data model doesn't have them: trip destinations or dates (the expense date range is shown instead), categories, archived trips and notifications.
+- Not shown because the data model doesn't have them: trip destinations or dates (the expense date range is shown instead), archived trips and notifications.
 
 ## 1. Set up Supabase (free)
 
@@ -53,7 +57,7 @@ npm run dev                  # http://localhost:3000
 ## 3. Deploy to GitHub Pages
 
 1. Push this repo to GitHub.
-2. **Settings → Pages → Source: GitHub Actions**.
+2. **Settings → Pages → Source: GitHub Actions**. The workflow runs all tests (including the database tests against a throwaway local Supabase) on every push and pull request; it deploys only from `main` and only when tests pass.
 3. **Settings → Secrets and variables → Actions → Variables** — add:
    - `NEXT_PUBLIC_SUPABASE_URL`
    - `NEXT_PUBLIC_SUPABASE_PUBLISHABLE_KEY`
@@ -73,9 +77,17 @@ Database tests (edit permissions, import ownership/rollback) run against a **loc
 SUPABASE_TEST_URL=http://127.0.0.1:54321 SUPABASE_TEST_KEY=<publishable key> npx -y node@22 --test tests/*.test.mjs
 ```
 
+Set `SUPABASE_TEST_SERVICE_KEY=<secret key>` too to run the 30-day trash purge test. Or run everything the way CI does (needs Docker and the Supabase CLI; starts a throwaway stack, applies the schema twice, runs all tests, then stops it):
+
+```bash
+npm run test:db   # CI_DB_PORT_OFFSET=1000 avoids clashing with another local Supabase
+```
+
 ## Trip file format (schemaVersion 1)
 
-`{ format: "splittripar-trip", schemaVersion: 1, exportedAt, app, trip: { name }, people: [{ key, name, family? }], expenses: [{ description, amount, date, paidBy, split: { type: "equal", among: [keys] } | { type: "exact", shares: { key: amount } }, addedVia, kind?, createdAt }] }`
+`{ format: "splittripar-trip", schemaVersion: 1, exportedAt, app, trip: { name }, people: [{ key, name, family? }], expenses: [{ description, amount, date, paidBy, category?, split: { type: "equal", among: [keys] } | { type: "exact", shares: { key: amount } }, addedVia, kind?, createdAt }] }`
+
+`category` (optional) is one of `food`, `stay`, `transport`, `activities`, `shopping`, `groceries`, `other`.
 
 `kind: "settlement"` (optional) marks a recorded payback from `paidBy` to the single person in `among`.
 
@@ -85,7 +97,7 @@ People are referenced by file-local keys (`p1`, `p2`…); no database IDs, user 
 
 ## Notes
 
-- **After updating the app, re-run `supabase/schema.sql`** in the SQL Editor (safe to re-run). It adds trip locking, share links, trip import and mark-as-paid settlements, unmark-paid and link restore for Undo. Links created before share links existed become **Editable** links (what they were), so they keep working; links that were turned off become revoked. This migration runs only once per trip (re-running never brings back an old link). It also stops a person from being deleted while they're used in an expense (deleting their expenses used to happen silently), and lets payments be dated with the user's local date.
+- **After updating the app, re-run `supabase/schema.sql`** in the SQL Editor (safe to re-run). It adds trip locking, share links, trip import and mark-as-paid settlements, unmark-paid and link restore for Undo, categories, the trash, the activity log, people/expense limits and link rate limits. Links created before share links existed become **Editable** links (what they were), so they keep working; links that were turned off become revoked. This migration runs only once per trip (re-running never brings back an old link). It also stops a person from being deleted while they're used in an expense (deleting their expenses used to happen silently), and lets payments be dated with the user's local date.
 - Locks, link permissions and ownership are enforced in the database, not just hidden in the UI.
 
 - The publishable key is meant to be public; data is protected by Row Level Security. Link users can only use the trip they have the token for, via validated database functions (Editable links can add and edit, never delete).

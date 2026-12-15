@@ -53,7 +53,7 @@ test("parses a valid export and builds the preview", () => {
   const { data, preview } = roundTrip(buildTripExport(sampleTrip()));
   assert.equal(data.expenses.length, 2);
   assert.deepEqual(preview, {
-    name: "Goa Trip", people: ["Anshuman", "Bob", "Chitra"], expenseCount: 2, total: 400,
+    name: "Goa Trip", people: ["Anshuman", "Bob", "Chitra"], expenseCount: 2, categorised: 0, total: 400,
     families: [
       { name: "Anshuman", people: ["Anshuman"], isFamily: false },
       { name: "Bob", people: ["Bob"], isFamily: false },
@@ -201,4 +201,36 @@ test("family is trimmed, blank means none, and invalid values are rejected", () 
   for (const bad of [5, true, ["Sharma"], { name: "Sharma" }]) {
     assert.throws(() => roundTrip(withFamily(bad)), /Person #2: family must be text/);
   }
+});
+
+test("category is exported when set, round-trips, and old files without it still import", () => {
+  const t = sampleTrip();
+  t.expenses[0].category = "transport";
+  t.expenses[1].category = null;
+  t.expenses.push({ id: "e3", description: "Payback", amount: 50, paidBy: C, date: "2026-12-11", splitAmong: [A],
+    shares: null, addedVia: "owner", kind: "settlement", category: null, createdAt: Date.parse("2026-12-11T10:00:00Z") });
+  const file = buildTripExport(t);
+  assert.ok(!("category" in file.expenses[0]));
+  assert.equal(file.expenses[1].category, "transport");
+  assert.ok(!("category" in file.expenses[2]));
+  const { data, preview } = roundTrip(file);
+  assert.deepEqual(data.expenses.map((e) => e.category), [undefined, "transport", undefined]);
+  assert.equal(preview.categorised, 1);
+  assert.equal(roundTrip(buildTripExport(sampleTrip())).preview.categorised, 0);
+});
+
+test("invalid categories and categorised payments are rejected", () => {
+  const withCategory = (category, kind) => {
+    const f = buildTripExport(sampleTrip());
+    f.expenses[1].category = category;
+    if (kind) { f.expenses[1].kind = kind; f.expenses[1].split = { type: "equal", among: ["p1"] }; }
+    return f;
+  };
+  assert.doesNotThrow(() => roundTrip(withCategory(null)));
+  assert.equal(roundTrip(withCategory(null)).preview.categorised, 0);
+  for (const bad of ["Food", "", "drinks", 3, true, ["food"]]) {
+    assert.throws(() => roundTrip(withCategory(bad)), /Expense #2: invalid category/, String(bad));
+  }
+  assert.throws(() => roundTrip(withCategory("food", "settlement")), /Expense #2: payments have no category/);
+  assert.doesNotThrow(() => roundTrip(withCategory(null, "settlement")));
 });

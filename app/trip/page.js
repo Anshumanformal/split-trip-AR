@@ -7,6 +7,7 @@ import { useBreadcrumbs } from "@/components/AppShell";
 import TripView from "@/components/TripView";
 import { Alert } from "@/components/ui/Primitives";
 import { ownerApi } from "@/lib/tripApi";
+import { historySettled } from "@/components/ui/Modal";
 
 function OwnerTrip() {
   const params = useSearchParams();
@@ -26,7 +27,7 @@ function OwnerTrip() {
   if (!session) return <div className="loading">Loading…</div>;
   if (!api) return <Alert kind="error">Missing trip id.</Alert>;
 
-  return <TripView api={api} initialNotice={importedNotice} onLoaded={setName} onDeleted={() => router.replace("/trips/")} />;
+  return <TripView api={api} initialNotice={importedNotice} onLoaded={setName} onDeleted={() => historySettled().then(() => router.replace("/trips/"))} />;
 }
 
 export default function Page() {

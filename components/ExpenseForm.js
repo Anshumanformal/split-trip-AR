@@ -2,6 +2,7 @@
 
 import { useEffect, useRef, useState } from "react";
 import { hasAtMost2Decimals, money, todayISO, toCents } from "@/lib/format";
+import { CATEGORIES, normCategory } from "@/lib/categories";
 import Icon from "./ui/Icon";
 import { Avatar, EmptyState, Field } from "./ui/Primitives";
 import { familyIndex } from "./families";
@@ -15,6 +16,7 @@ export default function ExpenseForm({ people, onSubmit, initial = null, onCancel
   const [amount, setAmount] = useState(initial ? initial.amount.toFixed(2) : "");
   const [paidBy, setPaidBy] = useState(initial?.paidBy ?? "");
   const [date, setDate] = useState(initial?.date ?? todayISO);
+  const [category, setCategory] = useState(normCategory(initial?.category) ?? ""); // "" = no category
   const [mode, setMode] = useState(initial?.shares ? "exact" : "equal");
   // Add mode tracks who is left out (everyone, including people added later, is in by default).
   // Edit mode tracks who is in, so people added while the form is open aren't silently added to the split.
@@ -27,7 +29,7 @@ export default function ExpenseForm({ people, onSubmit, initial = null, onCancel
   const [busy, setBusy] = useState(false);
   const submitting = useRef(false); // blocks a double click before the button re-renders as disabled
 
-  const snapshot = JSON.stringify([description, amount, paidBy, date, mode, [...picked].sort(), shares]);
+  const snapshot = JSON.stringify([description, amount, paidBy, date, category, mode, [...picked].sort(), shares]);
   const pristine = useRef(snapshot);
   const dirty = snapshot !== pristine.current;
   useEffect(() => { onDirtyChange?.(dirty); }, [dirty, onDirtyChange]);
@@ -101,10 +103,11 @@ export default function ExpenseForm({ people, onSubmit, initial = null, onCancel
     submitting.current = true;
     setBusy(true);
     try {
-      await onSubmit({ description: desc, amount: totalCents / 100, paidBy: payer, date, splitAmong, shares: shareMap });
+      await onSubmit({ description: desc, amount: totalCents / 100, paidBy: payer, date, splitAmong, shares: shareMap, category: category || null });
       if (!editing) {
         setDescription("");
         setAmount("");
+        setCategory("");
         setShares({});
       }
     } catch (e) {
@@ -138,7 +141,7 @@ export default function ExpenseForm({ people, onSubmit, initial = null, onCancel
           <Field label="Date" error={errors.date}>
             <input type="date" required value={date} aria-invalid={Boolean(errors.date)} onChange={(e) => { setDate(e.target.value); clear("date"); }} />
           </Field>
-          <Field label="Paid by" className="span-2">
+          <Field label="Paid by">
             <select value={payer} onChange={(e) => setPaidBy(e.target.value)}>
               {fam.hasFamilies
                 ? fam.groups.map((g) => g.isFamily ? (
@@ -147,6 +150,12 @@ export default function ExpenseForm({ people, onSubmit, initial = null, onCancel
                   </optgroup>
                 ) : <option key={g.key} value={g.memberIds[0]}>{g.name}</option>)
                 : people.map((p) => <option key={p.id} value={p.id}>{p.name}</option>)}
+            </select>
+          </Field>
+          <Field label="Category" hint="Optional">
+            <select value={category} onChange={(e) => setCategory(e.target.value)}>
+              <option value="">No category</option>
+              {CATEGORIES.map((c) => <option key={c.key} value={c.key}>{c.label}</option>)}
             </select>
           </Field>
         </div>

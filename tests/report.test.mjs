@@ -213,3 +213,42 @@ test("PDFs render with families, including long family names", async () => {
     assert.equal(new TextDecoder().decode(doc.output("arraybuffer").slice(0, 5)), "%PDF-");
   }
 });
+
+test("reports break spending down by category, ignoring payments", () => {
+  const cat = (e, category) => ({ ...e, category });
+  const trip = {
+    id: "t9", name: "Coorg", isLocked: false,
+    people: [{ id: "a", name: "Asha" }, { id: "b", name: "Ravi" }],
+    expenses: [
+      cat(ex(1, 300, "a", ["a", "b"], "2026-03-01", "Homestay"), "stay"),
+      cat(ex(2, 100, "b", ["a", "b"], "2026-03-02", "Lunch"), "food"),
+      cat(ex(3, 50, "b", ["a", "b"], "2026-03-02", "Chai"), "food"),
+      ex(4, 50, "a", ["a", "b"], "2026-03-03", "Misc"),
+      { ...ex(5, 75, "b", ["a"], "2026-03-04", "Payback"), kind: "settlement" },
+    ],
+  };
+  const r = buildTripReport(trip);
+  const t = r.trips[0];
+  assert.equal(t.hasCategories, true);
+  assert.deepEqual(t.categories.map((c) => [c.label, c.amountC, c.count, c.pct]),
+    [["Stay", 30000, 1, 60], ["Food & drinks", 15000, 2, 30], ["Uncategorised", 5000, 1, 10]]);
+  assert.deepEqual(t.expenses.map((e) => e.category), ["Stay", "Food & drinks", "Food & drinks", "Uncategorised"]);
+  assert.deepEqual(r.categories, t.categories);
+  assert.ok(r.insights.some((i) => /Stay was the biggest category, 60% of spending \(1 expense\)/.test(i)));
+
+  const combined = buildCombinedReport([trip, goa]);
+  assert.equal(combined.hasCategories, true);
+  assert.deepEqual(combined.categories.map((c) => [c.key, c.amountC]), [[null, 45050], ["stay", 30000], ["food", 15000]]);
+
+  const old = buildTripReport(goa);
+  assert.equal(old.hasCategories, false);
+  assert.ok(old.insights.every((i) => !/category/.test(i)));
+});
+
+test("PDFs render with and without categories", async () => {
+  const withCats = { ...goa, expenses: goa.expenses.map((e, i) => ({ ...e, category: i ? "transport" : "stay" })) };
+  for (const r of [buildTripReport(withCats), buildCombinedReport([withCats, manali, empty])]) {
+    const doc = await createReportPdf(r);
+    assert.equal(new TextDecoder().decode(doc.output("arraybuffer").slice(0, 5)), "%PDF-");
+  }
+});

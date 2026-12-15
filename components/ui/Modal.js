@@ -12,7 +12,26 @@ const entries = [];
 let pendingBacks = 0;
 let skipPops = 0;
 let flushTimer;
+let flushPending = false;
 let listening = false;
+let settleWaiters = [];
+
+function notifySettled() {
+  if (flushPending || skipPops) return;
+  const ws = settleWaiters;
+  settleWaiters = [];
+  ws.forEach((resolve) => resolve());
+}
+
+// Resolves once the history entries of closed modals have been removed. Navigate only after this:
+// a pending history.go(-n) landing after router.push/replace would send the user back to this page.
+export function historySettled() {
+  if (!flushPending && !skipPops) return Promise.resolve();
+  return new Promise((resolve) => {
+    settleWaiters.push(resolve);
+    setTimeout(() => { skipPops = 0; flushPending = false; notifySettled(); }, 1000); // popstate never arrived
+  });
+}
 
 function pushEntry(id) {
   const state = { ...window.history.state, __modal: id };
@@ -28,18 +47,20 @@ function dropEntry(id) {
   if (i < 0) return;
   entries.splice(i, 1);
   pendingBacks++;
+  flushPending = true;
   clearTimeout(flushTimer);
   flushTimer = setTimeout(() => {
     const n = pendingBacks;
     pendingBacks = 0;
-    if (!n || window.history.state?.__modal == null) return; // the page has navigated meanwhile
+    flushPending = false;
+    if (!n || window.history.state?.__modal == null) { notifySettled(); return; } // the page has navigated meanwhile
     skipPops++;
     window.history.go(-n);
   }, 0);
 }
 
 function onPopState() {
-  if (skipPops) { skipPops--; return; }
+  if (skipPops) { skipPops--; notifySettled(); return; }
   const id = entries.pop();
   const top = stack[stack.length - 1];
   if (!id || !top) return;

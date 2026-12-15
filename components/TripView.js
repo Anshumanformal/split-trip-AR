@@ -1,11 +1,14 @@
 "use client";
 
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { useRouter } from "next/navigation";
 import ExpenseForm from "./ExpenseForm";
 import People from "./People";
 import Summary from "./Summary";
-import ExpenseList from "./ExpenseList";
+import ExpenseList, { CategoryFilter } from "./ExpenseList";
+import CategoryBreakdown from "./CategoryBreakdown";
 import SharePanel from "./SharePanel";
+import ActivityLog from "./ActivityLog";
 import { TripReportButton } from "./ReportButtons";
 import { BarChart, HBarList, spendingSeries } from "./Charts";
 import Icon from "./ui/Icon";
@@ -16,6 +19,8 @@ import { useToast } from "./ui/Toast";
 import { Alert, EmptyState, Skeleton, StatCard, TripStatus, PermissionBadge } from "./ui/Primitives";
 import { money, todayISO, prettyDate } from "@/lib/format";
 import { buildTripExport, tripFileName } from "@/lib/tripFile";
+import { restoreTrip, trashTrip } from "@/lib/trashApi";
+import { matchesCategory } from "@/lib/categories";
 import { computeFamilyTotals, computeTotals, computeSettlements, isPayment, normFamily, spendingOnly } from "@/lib/calc";
 import { familyIndex, familyLabel, headcount } from "./families";
 
@@ -24,6 +29,8 @@ const familySettlements = (people, expenses) => computeSettlements(computeFamily
 
 // Load errors meaning this page can no longer be used to make changes (share link revoked, trip deleted).
 const ACCESS_LOST = /invalid or has been revoked|has been revoked|link is invalid|trip not found/i;
+// Share-link rate limits: temporary, so shown as a normal error, never as "access lost".
+const RATE_LIMITED = /too many (changes|requests) (from|for) this link/i;
 
 function dateRange(expenses) {
   if (!expenses.length) return null;
@@ -93,12 +100,14 @@ function RenameModal({ name, onSave, onClose }) {
 
 export default function TripView({ api, onDeleted, initialNotice = null, onLoaded }) {
   const toast = useToast();
+  const router = useRouter();
   const confirm = useConfirm();
   const [data, setData] = useState(null);
   const [loadError, setLoadError] = useState("");
   const [accessLost, setAccessLost] = useState(""); // set when a reload shows the link/trip is gone
   const [refreshing, setRefreshing] = useState(false);
   const [filterDate, setFilterDate] = useState(null); // null = all time
+  const [catFilter, setCatFilter] = useState("");
   const [query, setQuery] = useState("");
   const [tab, setTab] = useState("overview");
   const [editing, setEditing] = useState(null); // expense being edited
@@ -136,14 +145,18 @@ export default function TripView({ api, onDeleted, initialNotice = null, onLoade
       return fresh;
     } catch (e) {
       if (seq === loadSeq.current) {
-        setLoadError(e.message);
-        if (ACCESS_LOST.test(e.message)) setAccessLost(e.message);
+        // A rate-limited reload keeps the loaded data as is: just say so (the first load still shows the error page).
+        if (RATE_LIMITED.test(e.message) && latest.current) toast(e.message, "error");
+        else {
+          setLoadError(e.message);
+          if (ACCESS_LOST.test(e.message)) setAccessLost(e.message);
+        }
       }
       throw e;
     } finally {
       if (seq === loadSeq.current) setRefreshing(false);
     }
-  }, [api]);
+  }, [api, toast]);
   const load = useCallback(() => fetchLatest().catch(() => null), [fetchLatest]);
 
   useEffect(() => {
@@ -442,19 +455,32 @@ export default function TripView({ api, onDeleted, initialNotice = null, onLoade
     return { id: fresh.trip.id, name: fresh.trip.name, isLocked: Boolean(fresh.trip.is_locked), people: fresh.people, expenses: fresh.expenses };
   }
 
+  // Moves the trip to the trash (recoverable for 30 days from My Trips), so a plain confirm is enough.
   async function remove() {
     const ok = await confirm({
-      title: `Delete “${trip.name}”?`, tone: "danger", icon: "trash", confirmLabel: "Delete trip",
-      message: `This permanently deletes the trip with its ${people.length} people, ${expenses.length} expenses and all share links. This cannot be undone. Export the trip first if you might need it.`,
-      requireText: trip.name,
+      title: `Move “${trip.name}” to trash?`, tone: "danger", icon: "trash", confirmLabel: "Move to trash",
+      message: `The trip, with its ${people.length} people and ${expenses.length} expenses, disappears from your trips and its share links stop working.\n\nYou can restore it for 30 days from Recently deleted on My Trips. After that it's deleted permanently.`,
     });
     if (!ok) return;
+    const { id, name: tripName } = trip;
     try {
-      await api.deleteTrip();
-      onDeleted?.();
+      await trashTrip(id);
     } catch (e) {
       toast(e.message, "error");
+      load();
+      return;
     }
+    closeForms();
+    toast(`“${tripName}” moved to trash. You can restore it for 30 days.`, "ok", {
+      action: {
+        label: "Undo",
+        // This page is gone by now: restore, then reopen the trip.
+        onClick: () => restoreTrip(id)
+          .then(() => { toast(`Restored “${tripName}”.`); router.push(`/trip/?id=${id}`); })
+          .catch((e) => toast(e.message, "error")),
+      },
+    });
+    onDeleted?.();
   }
 
   const tabs = [
@@ -463,6 +489,7 @@ export default function TripView({ api, onDeleted, initialNotice = null, onLoade
     { id: "people", label: "Participants", icon: "users", count: people.length },
     ...(isOwner ? [
       { id: "sharing", label: "Sharing", icon: "share", count: data.links.length },
+      { id: "activity", label: "Activity", icon: "activity" },
       { id: "settings", label: "Settings", icon: "settings" },
     ] : []),
   ];
@@ -471,7 +498,8 @@ export default function TripView({ api, onDeleted, initialNotice = null, onLoade
   const q = query.trim().toLowerCase();
   const name = (id) => people.find((p) => p.id === id)?.name ?? "";
   const famName = (id) => (fam.groupOf(id)?.isFamily ? fam.labelOf(id) : "");
-  const visible = q ? filtered.filter((e) => e.description.toLowerCase().includes(q) || name(e.paidBy).toLowerCase().includes(q) || famName(e.paidBy).toLowerCase().includes(q)) : filtered;
+  const byCat = catFilter ? filtered.filter((e) => matchesCategory(e, catFilter)) : filtered;
+  const visible = q ? byCat.filter((e) => e.description.toLowerCase().includes(q) || name(e.paidBy).toLowerCase().includes(q) || famName(e.paidBy).toLowerCase().includes(q)) : byCat;
 
   const familyPaid = computeFamilyTotals(people, computeTotals(people, spend));
   const series = spendingSeries(spend, 10);
@@ -520,10 +548,11 @@ export default function TripView({ api, onDeleted, initialNotice = null, onLoade
                     <Icon name={locked ? "unlock" : "lock"} /> {locked ? "Unlock trip" : "Lock trip"}
                   </button>
                   <button role="menuitem" className="menu-item" onClick={() => { close(); setTab("sharing"); }}><Icon name="share" /> Manage share links</button>
-                  {!locked && (
+                  <button role="menuitem" className="menu-item" onClick={() => { close(); setTab("activity"); }}><Icon name="activity" /> View activity</button>
+                  {!accessLost && (
                     <>
                       <div className="menu-sep" />
-                      <button role="menuitem" className="menu-item danger" onClick={() => { close(); remove(); }}><Icon name="trash" /> Delete trip</button>
+                      <button role="menuitem" className="menu-item danger" onClick={() => { close(); remove(); }}><Icon name="trash" /> Move to trash</button>
                     </>
                   )}
                 </>
@@ -553,7 +582,7 @@ export default function TripView({ api, onDeleted, initialNotice = null, onLoade
       {accessLost ? (
         <Alert kind="error" icon="alert" role="alert">
           <strong>{isOwner ? "This trip is no longer available." : "This link no longer works."}</strong> {accessLost.replace(/\.$/, "")}.
-          {" "}You can still see the last loaded data, but no changes can be made.{isOwner ? "" : " Ask the trip owner for a new link."}
+          {" "}You can still see the last loaded data, but no changes can be made.{isOwner ? " If it was moved to trash, you can restore it from Recently deleted on My Trips." : " Ask the trip owner for a new link."}
         </Alert>
       ) : loadError && (
         <Alert kind="warning" icon="alert" role="alert">
@@ -622,6 +651,7 @@ export default function TripView({ api, onDeleted, initialNotice = null, onLoade
                   </section>
                 </div>
               )}
+              {spend.length > 0 && <CategoryBreakdown expenses={filtered} />}
             </>
           )}
 
@@ -633,6 +663,7 @@ export default function TripView({ api, onDeleted, initialNotice = null, onLoade
                   <input type="search" placeholder={fam.hasFamilies ? "Search expenses, payer or family…" : "Search expenses or payer…"} aria-label="Search expenses" value={query} onChange={(e) => setQuery(e.target.value)} />
                 </div>
                 <DateFilter value={filterDate} onChange={setFilterDate} />
+                <CategoryFilter expenses={filtered} value={catFilter} onChange={setCatFilter} />
               </div>
               {visible.length ? (
                 <ExpenseList
@@ -645,7 +676,7 @@ export default function TripView({ api, onDeleted, initialNotice = null, onLoade
                   icon="receipt" title={expenses.length ? "No matching expenses" : "No expenses yet"}
                   actions={!expenses.length && canEdit && people.length > 0 && <button className="btn btn-primary" onClick={() => setAdding(true)}><Icon name="plus" size={16} /> Add expense</button>}
                 >
-                  {expenses.length ? "Try a different search or date." : people.length ? (canEdit ? "Record the first expense of the trip." : "Nothing has been recorded yet.") : "Add participants first, then record expenses."}
+                  {expenses.length ? "Try a different search, date or category." : people.length ? (canEdit ? "Record the first expense of the trip." : "Nothing has been recorded yet.") : "Add participants first, then record expenses."}
                 </EmptyState>
               )}
               {visible.length > 0 && (
@@ -677,6 +708,8 @@ export default function TripView({ api, onDeleted, initialNotice = null, onLoade
             />
           )}
 
+          {activeTab === "activity" && isOwner && <ActivityLog tripId={trip.id} refreshKey={data} />}
+
           {activeTab === "settings" && isOwner && (
             <>
               <section className="card">
@@ -704,10 +737,10 @@ export default function TripView({ api, onDeleted, initialNotice = null, onLoade
               <section className="card danger-zone">
                 <div className="settings-row">
                   <div className="settings-text">
-                    <strong className="text-neg">Delete trip</strong>
-                    <p>{locked ? "Unlock the trip before deleting it." : "Permanently delete this trip, its people, expenses and share links."}</p>
+                    <strong className="text-neg">Move to trash</strong>
+                    <p>Hides this trip and turns off its share links. You can restore it for 30 days from Recently deleted on My Trips; after that it&apos;s deleted permanently.</p>
                   </div>
-                  <button className="btn btn-danger" onClick={remove} disabled={locked}><Icon name="trash" size={16} /> Delete trip</button>
+                  <button className="btn btn-danger" onClick={remove} disabled={Boolean(accessLost)}><Icon name="trash" size={16} /> Move to trash</button>
                 </div>
               </section>
             </>
