@@ -50,6 +50,10 @@ create unique index if not exists people_trip_name_uniq on public.people (trip_i
 -- case-insensitively (see family_key / lib/calc.js familyKey).
 alter table public.people add column if not exists family text
   check (family is null or char_length(family) between 1 and 40);
+-- Optional UPI ID (VPA) to receive settle-up payments, e.g. "name@okaxis". Visible to anyone
+-- who can view the trip (including share links), since payers need it. Stored lower-case.
+alter table public.people add column if not exists upi_id text
+  check (upi_id is null or (char_length(upi_id) <= 100 and upi_id ~ '^[a-z0-9._-]{2,}@[a-z][a-z0-9.-]{1,63}$'));
 
 -- Trims and collapses whitespace in the family label (empty means no family), like lib/calc.js normFamily.
 create or replace function public.people_normalize()
@@ -58,6 +62,11 @@ begin
   new.family := nullif(btrim(regexp_replace(new.family, '\s+', ' ', 'g')), '');
   if char_length(new.family) > 40 then
     raise exception 'Family name must be at most 40 characters';
+  end if;
+  new.upi_id := nullif(lower(btrim(new.upi_id)), '');
+  if new.upi_id is not null and (char_length(new.upi_id) > 100
+      or new.upi_id !~ '^[a-z0-9._-]{2,}@[a-z][a-z0-9.-]{1,63}$') then
+    raise exception 'Enter a valid UPI ID, like name@okaxis';
   end if;
   return new;
 end;
@@ -508,6 +517,9 @@ begin
   elsif new.family is distinct from old.family then
     perform log_activity(new.trip_id, 'person.family_changed', jsonb_build_object('name', new.name, 'from', old.family, 'to', new.family));
   end if;
+  if tg_op = 'UPDATE' and new.upi_id is distinct from old.upi_id then
+    perform log_activity(new.trip_id, 'person.upi_changed', jsonb_build_object('name', new.name, 'from', old.upi_id, 'to', new.upi_id));
+  end if;
   return null;
 end;
 $$;
@@ -715,7 +727,8 @@ begin
                                       'locked_at', case when t.is_locked then t.locked_at end)
              from trips t where t.id = v_id),
     'permission', (select permission from share_links where token = p_token),
-    'people', coalesce((select json_agg(json_build_object('id', p.id, 'name', p.name, 'family', p.family) order by p.created_at)
+    'people', coalesce((select json_agg(json_build_object('id', p.id, 'name', p.name, 'family', p.family, 'upi_id', p.upi_id)
+                                 order by p.created_at)
                         from people p where p.trip_id = v_id), '[]'::json),
     'expenses', coalesce((select json_agg(json_build_object(
                             'id', e.id, 'description', e.description, 'amount', e.amount,
@@ -737,9 +750,31 @@ declare
   r people;
 begin
   insert into people (trip_id, name, family) values (v_id, trim(p_name), p_family) returning * into r;
-  return json_build_object('id', r.id, 'name', r.name, 'family', r.family);
+  return json_build_object('id', r.id, 'name', r.name, 'family', r.family, 'upi_id', r.upi_id);
 exception when unique_violation then
   raise exception '"%" is already in this trip', trim(p_name);
+end;
+$$;
+
+-- Editable links can add a missing UPI ID, but never change or remove a saved one (only the
+-- owner can), so someone with a link can't redirect payments to themselves.
+create or replace function public.trip_set_upi(p_token text, p_person uuid, p_upi text)
+returns json language plpgsql security definer set search_path = public, pg_temp as $$
+declare
+  v_id uuid := link_trip(p_token, true);
+  r people;
+begin
+  if nullif(btrim(p_upi), '') is null then
+    raise exception 'Enter a UPI ID';
+  end if;
+  update people set upi_id = p_upi where id = p_person and trip_id = v_id and upi_id is null returning * into r;
+  if r.id is null then
+    if exists (select 1 from people where id = p_person and trip_id = v_id) then
+      raise exception 'This person already has a UPI ID. Only the trip owner can change it.';
+    end if;
+    raise exception 'This person is no longer part of this trip';
+  end if;
+  return json_build_object('id', r.id, 'name', r.name, 'family', r.family, 'upi_id', r.upi_id);
 end;
 $$;
 
@@ -785,10 +820,12 @@ $$;
 revoke all on function public.link_trip(text, boolean) from public, anon, authenticated;
 revoke all on function public.trip_by_token(text), public.trip_add_person(text, text, text),
   public.trip_add_expense(text, text, numeric, uuid, date, uuid[], jsonb, text),
-  public.trip_update_expense(text, uuid, text, numeric, uuid, date, uuid[], jsonb, text) from public;
+  public.trip_update_expense(text, uuid, text, numeric, uuid, date, uuid[], jsonb, text),
+  public.trip_set_upi(text, uuid, text) from public;
 grant execute on function public.trip_by_token(text), public.trip_add_person(text, text, text),
   public.trip_add_expense(text, text, numeric, uuid, date, uuid[], jsonb, text),
-  public.trip_update_expense(text, uuid, text, numeric, uuid, date, uuid[], jsonb, text) to anon, authenticated;
+  public.trip_update_expense(text, uuid, text, numeric, uuid, date, uuid[], jsonb, text),
+  public.trip_set_upi(text, uuid, text) to anon, authenticated;
 
 -- ======================= Settling up (admin only) =======================
 

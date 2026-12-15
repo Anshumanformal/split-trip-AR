@@ -62,6 +62,13 @@ function describe(row) {
           ? <>{w} moved <B>{d.name}</B> {d.from ? <>from the {fam(d.from)} </> : null}to the <B>{fam(d.to)}</B>.</>
           : <>{w} took <B>{d.name}</B> out of the {fam(d.from)}.</>,
       };
+    case "person.upi_changed":
+      return {
+        icon: "wallet",
+        text: d.to
+          ? <>{w} {d.from ? "changed" : "added"} <B>{d.name}</B>&apos;s UPI ID{d.from ? <> from {d.from}</> : null} to <B>{d.to}</B>.</>
+          : <>{w} removed <B>{d.name}</B>&apos;s UPI ID ({d.from}).</>,
+      };
     case "trip.renamed":
       return { icon: "edit", text: <>{w} renamed the trip from <Q>{d.from}</Q> to <Q>{d.to}</Q>.</> };
     case "trip.locked":

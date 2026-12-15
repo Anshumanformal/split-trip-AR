@@ -1,9 +1,10 @@
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import { computeFamilyTotals, computeTotals, computeSettlements, isPayment, spendingOnly } from "@/lib/calc";
 import { money } from "@/lib/format";
 import Icon from "./ui/Icon";
 import { Avatar, EmptyState } from "./ui/Primitives";
 import { familyIndex, headcount } from "./families";
+import PayModal from "./PayModal";
 
 // Presentation only: balances and suggested transfers come straight from lib/calc.
 // Expenses are split per person (per head); balances and settle-up are per family
@@ -12,7 +13,9 @@ import { familyIndex, headcount } from "./families";
 // onMarkPaid (admin, open trip only) records a suggested payment as paid, between the
 // first members of the paying and receiving families (the server checks it per family).
 // onUnmarkPaid (admin) removes a recorded payment, e.g. one marked by mistake.
-export default function Summary({ people, expenses, header, onMarkPaid, onUnmarkPaid }) {
+// pay (anyone, when balances aren't filtered): { tripName, canSaveUpi, canReplaceUpi, onSaveUpi } shows a
+// Pay button per suggested payment, which opens a UPI app with the receiver's UPI ID and the amount.
+export default function Summary({ people, expenses, header, onMarkPaid, onUnmarkPaid, pay }) {
   const fam = familyIndex(people);
   const spent = computeFamilyTotals(people, computeTotals(people, spendingOnly(expenses)));
   const totals = computeFamilyTotals(people, computeTotals(people, expenses));
@@ -20,6 +23,7 @@ export default function Summary({ people, expenses, header, onMarkPaid, onUnmark
   const payments = expenses.filter(isPayment).sort((a, b) => b.createdAt - a.createdAt);
   const paidBack = payments.reduce((s, e) => s + e.amount, 0);
   const [busy, setBusy] = useState(null); // one action at a time, so a double click can't record twice
+  const [paying, setPaying] = useState(null); // settlement shown in the Pay dialog
   async function run(key, fn) {
     if (busy !== null) return;
     setBusy(key);
@@ -33,6 +37,15 @@ export default function Summary({ people, expenses, header, onMarkPaid, onUnmark
   const name = fam.labelOfKey; // settlement party (family key)
   const payer = fam.labelOf; // recorded payment party (person id) -> their family's name
   const outstanding = settlements.reduce((s, x) => s + x.amt, 0);
+  // Whose UPI ID receives a family's money: the first member with one saved, else the family's first member.
+  const payeeOf = (key) => {
+    const ids = fam.byKey.get(key)?.memberIds ?? [];
+    const p = ids.map((id) => people.find((x) => x.id === id)).find((x) => x?.upiId) ?? people.find((x) => x.id === fam.rep(key));
+    return { id: p.id, name: p.name, upiId: p.upiId ?? null };
+  };
+  // The dialog closes on its own if the payment is no longer suggested (e.g. someone just marked it).
+  const payingNow = paying && settlements.find((x) => x.from === paying.from && x.to === paying.to && x.amt === paying.amt);
+  useEffect(() => { if (paying && !payingNow) setPaying(null); }, [paying, payingNow]);
 
   if (!people.length) {
     return <div className="card"><EmptyState icon="scale" title="No balances yet">Add people to see who owes whom.</EmptyState></div>;
@@ -101,6 +114,15 @@ export default function Summary({ people, expenses, header, onMarkPaid, onUnmark
                   </div>
                   <span className="settle-side">
                     <span className="settle-amt">{money(s.amt / 100)}</span>
+                    <span className="row-actions">
+                    {pay && (
+                      <button
+                        type="button" className="btn btn-primary btn-sm" onClick={() => setPaying(s)}
+                        aria-label={`Pay ${money(s.amt / 100)} from ${name(s.from)} to ${name(s.to)} with UPI`}
+                      >
+                        <Icon name="wallet" size={14} /> Pay
+                      </button>
+                    )}
                     {onMarkPaid && (
                       <button
                         type="button" className="btn btn-secondary btn-sm" disabled={busy !== null} onClick={() => markPaid(s, key)}
@@ -109,6 +131,7 @@ export default function Summary({ people, expenses, header, onMarkPaid, onUnmark
                         {busy === key ? <span className="spinner" /> : <Icon name="checkCircle" size={14} />} Mark as paid
                       </button>
                     )}
+                    </span>
                   </span>
                 </li>
               );
@@ -139,6 +162,14 @@ export default function Summary({ people, expenses, header, onMarkPaid, onUnmark
           </div>
         )}
       </section>
+      {pay && payingNow && (
+        <PayModal
+          s={payingNow} fromName={name(payingNow.from)} toName={name(payingNow.to)} payee={payeeOf(payingNow.to)}
+          tripName={pay.tripName} canSaveUpi={pay.canSaveUpi} canReplaceUpi={pay.canReplaceUpi} onSaveUpi={pay.onSaveUpi}
+          onMarkPaid={onMarkPaid && (() => run(`${payingNow.from}-${payingNow.to}-${payingNow.amt}`, () => onMarkPaid({ from: fam.rep(payingNow.from), to: fam.rep(payingNow.to), amt: payingNow.amt })))}
+          onClose={() => setPaying(null)}
+        />
+      )}
     </div>
   );
 }

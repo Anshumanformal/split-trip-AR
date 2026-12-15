@@ -992,3 +992,42 @@ test("categories: import keeps categories and rejects invalid ones", { skip }, a
   bad.expenses[1].category = 3;
   assert.match(await errOf(bob.rpc("import_trip", { p_data: bad })), /Expense #2: invalid category/);
 });
+
+// ---------- UPI IDs ----------
+
+test("upi: owner saves, normalizes, validates and clears a UPI ID; it's logged and shown on links", { skip }, async () => {
+  const f = await lockFixture();
+  const set = (upi) => alice.from("people").update({ upi_id: upi }).eq("id", f.p2).select("upi_id").single();
+  assert.equal(ok(await set("  Ravi.K@OKAXIS ")).upi_id, "ravi.k@okaxis");
+  for (const bad of ["ravi", "@okaxis", "ravi@", "r a@okaxis", `${"a".repeat(95)}@okaxis`]) {
+    assert.match(await errOf(set(bad)), /valid UPI ID/, bad);
+  }
+  assert.equal(ok(await alice.from("people").select("upi_id").eq("id", f.p2).single()).upi_id, "ravi.k@okaxis");
+  const view = ok(await anon.rpc("trip_by_token", { p_token: f.readonly.token }));
+  assert.equal(view.people.find((p) => p.id === f.p2).upi_id, "ravi.k@okaxis");
+  assert.equal(view.people.find((p) => p.id === f.p1).upi_id, null);
+  assert.equal(ok(await set("")).upi_id, null);
+  const log = ok(await alice.from("trip_activity").select("action,details").eq("trip_id", f.tripId).eq("action", "person.upi_changed").order("id"));
+  assert.deepEqual(log.map((r) => [r.details.from, r.details.to]), [[null, "ravi.k@okaxis"], ["ravi.k@okaxis", null]]);
+  // Other users can't set it.
+  assert.equal(ok(await bob.from("people").update({ upi_id: "bob@ybl" }).eq("id", f.p2).select("id")).length, 0);
+});
+
+test("upi: editable links add a missing UPI ID only; readonly, locked and other trips are refused", { skip }, async () => {
+  const f = await lockFixture();
+  const viaLink = (token, person, upi) => anon.rpc("trip_set_upi", { p_token: token, p_person: person, p_upi: upi });
+  assert.match(await errOf(viaLink(f.readonly.token, f.p1, "asha@ybl")), READONLY);
+  assert.match(await errOf(viaLink(f.editable.token, f.p1, "asha")), /valid UPI ID/);
+  assert.match(await errOf(viaLink(f.editable.token, f.p1, "  ")), /Enter a UPI ID/);
+  const r = ok(await viaLink(f.editable.token, f.p1, "Asha@YBL"));
+  assert.equal(r.upi_id, "asha@ybl");
+  assert.match(await errOf(viaLink(f.editable.token, f.p1, "thief@ybl")), /Only the trip owner/);
+  assert.equal(ok(await alice.from("people").select("upi_id").eq("id", f.p1).single()).upi_id, "asha@ybl");
+  assert.match(await errOf(viaLink(f.editable.token, people[0].id, "x1@ybl")), /no longer part of this trip/);
+  assert.equal(ok(await alice.from("people").select("upi_id").eq("id", people[0].id).single()).upi_id, null);
+  const [act] = ok(await alice.from("trip_activity").select("actor").eq("trip_id", f.tripId).eq("action", "person.upi_changed"));
+  assert.equal(act.actor, "link");
+  ok(await alice.from("trips").update({ is_locked: true }).eq("id", f.tripId));
+  assert.match(await errOf(viaLink(f.editable.token, f.p2, "ravi@ybl")), LOCKED);
+  assert.match(await errOf(alice.from("people").update({ upi_id: "ravi@ybl" }).eq("id", f.p2)), LOCKED);
+});

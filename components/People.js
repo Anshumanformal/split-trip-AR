@@ -9,6 +9,48 @@ import { useToast } from "./ui/Toast";
 import { Avatar, EmptyState } from "./ui/Primitives";
 import { familyIndex, familyLabel, familyNames, headcount } from "./families";
 import FamilyPicker, { resolveFamily } from "./FamilyPicker";
+import { normUpi, upiError } from "@/lib/upi";
+
+// Inline editor for a person's UPI ID (where they receive settle-up payments).
+// canClear (owner): an empty value removes the saved UPI ID.
+function UpiEditor({ person, canClear, onSave, onClose }) {
+  const [value, setValue] = useState(person.upiId ?? "");
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState("");
+  async function submit(ev) {
+    ev.preventDefault();
+    const v = normUpi(value);
+    const err = v || !canClear ? upiError(v) : "";
+    if (err) return setError(err);
+    if (v === (person.upiId ?? "")) return onClose();
+    setBusy(true);
+    setError("");
+    try {
+      await onSave(person.id, v || null);
+      onClose();
+    } catch (e) {
+      setError(e.message);
+      setBusy(false);
+    }
+  }
+  return (
+    <form className="family-editor" onSubmit={submit} noValidate>
+      <input
+        autoFocus type="text" inputMode="email" autoCapitalize="none" autoCorrect="off" spellCheck={false} maxLength={100}
+        placeholder={canClear ? "UPI ID, e.g. name@okaxis (empty = none)" : "UPI ID, e.g. name@okaxis"}
+        aria-label={`${person.name}'s UPI ID`} value={value} aria-invalid={Boolean(error)}
+        onChange={(e) => { setValue(e.target.value); setError(""); }}
+        onKeyDown={(e) => { if (e.key === "Escape") { e.stopPropagation(); onClose(); } }}
+      />
+      <div className="row">
+        <button type="button" className="btn btn-ghost btn-sm" onClick={onClose} disabled={busy}>Cancel</button>
+        <button className="btn btn-secondary btn-sm" disabled={busy}>{busy && <span className="spinner" />} Save</button>
+      </div>
+      {error && <span className="field-error" role="alert"><Icon name="alert" size={12} />{error}</span>}
+      <span className="xs muted" style={{ flexBasis: "100%" }}>Used for the Pay button in Settle up. Anyone who can view this trip can see it.</span>
+    </form>
+  );
+}
 
 // Owner only: inline editor to move a person into a family, or out of it (empty = no family).
 function FamilyEditor({ person, names, onSave, onClose }) {
@@ -52,7 +94,8 @@ function FamilyEditor({ person, names, onSave, onClose }) {
 
 // canAdd: add people (owner or editable link, open trip). New people can be put in a family.
 // canManage (owner, open trip): remove people and change an existing person's family.
-export default function People({ people, expenses, canAdd = true, canManage, onAdd, onRemove, onSetFamily }) {
+// canEditUpi (owner or editable link, open trip): add UPI IDs; only the owner (canManage) can change or remove one.
+export default function People({ people, expenses, canAdd = true, canManage, onAdd, onRemove, onSetFamily, canEditUpi, onSetUpi }) {
   const confirm = useConfirm();
   const toast = useToast();
   const [name, setName] = useState("");
@@ -61,6 +104,7 @@ export default function People({ people, expenses, canAdd = true, canManage, onA
   const [error, setError] = useState("");
   const [busy, setBusy] = useState(false);
   const [editingFamily, setEditingFamily] = useState(null); // person id
+  const [editingUpi, setEditingUpi] = useState(null); // person id
   const totals = computeTotals(people, spendingOnly(expenses));
   const familyTotals = computeFamilyTotals(people, totals);
   const fam = familyIndex(people);
@@ -110,6 +154,8 @@ export default function People({ people, expenses, canAdd = true, canManage, onA
   const personRow = (p, inFamily) => {
     const t = totals[p.id];
     const editing = canManage && onSetFamily && editingFamily === p.id;
+    const upiAllowed = canEditUpi && onSetUpi && (canManage || !p.upiId);
+    const editingThisUpi = upiAllowed && editingUpi === p.id;
     return (
       <li key={p.id} className={`person-row ${inFamily ? "in-family" : ""}`}>
         <div className="person-main">
@@ -117,11 +163,21 @@ export default function People({ people, expenses, canAdd = true, canManage, onA
           <div className="grow" style={{ minWidth: 0 }}>
             <div className="strong truncate">{p.name}</div>
             <div className="xs muted tabular">Paid {money(t.paid / 100)} · Share {money(t.share / 100)}</div>
+            {p.upiId && <div className="xs muted truncate person-upi"><Icon name="wallet" size={11} /> {p.upiId}</div>}
           </div>
+          {upiAllowed && (
+            <button
+              className="icon-btn" title={p.upiId ? "Change UPI ID" : "Add UPI ID"} aria-expanded={editingThisUpi}
+              aria-label={`${p.upiId ? "Change" : "Add"} ${p.name}'s UPI ID`}
+              onClick={() => { setEditingFamily(null); setEditingUpi(editingThisUpi ? null : p.id); }}
+            >
+              <Icon name="wallet" size={16} />
+            </button>
+          )}
           {canManage && onSetFamily && (
             <button
               className="icon-btn" title={p.family ? "Change family" : "Add to a family"} aria-expanded={editing}
-              aria-label={`Change ${p.name}'s family`} onClick={() => setEditingFamily(editing ? null : p.id)}
+              aria-label={`Change ${p.name}'s family`} onClick={() => { setEditingUpi(null); setEditingFamily(editing ? null : p.id); }}
             >
               <Icon name="users" size={16} />
             </button>
@@ -133,6 +189,7 @@ export default function People({ people, expenses, canAdd = true, canManage, onA
           )}
         </div>
         {editing && <FamilyEditor person={p} names={names} onSave={onSetFamily} onClose={() => setEditingFamily(null)} />}
+        {editingThisUpi && <UpiEditor person={p} canClear={canManage} onSave={onSetUpi} onClose={() => setEditingUpi(null)} />}
       </li>
     );
   };

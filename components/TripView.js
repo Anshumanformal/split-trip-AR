@@ -339,6 +339,25 @@ export default function TripView({ api, onDeleted, initialNotice = null, onLoade
         toast(`${p.name} is back in ${where(prev)}.`);
       });
     }),
+    // Saves (or, for the owner, changes or clears with null) a person's UPI ID. Editable links can only
+    // add a missing one, so there's nothing for them to undo.
+    setUpi: (id, upi) => write(async () => {
+      const p = people.find((x) => x.id === id);
+      const prev = p.upiId ?? null;
+      const apply = async (value) => {
+        const res = await api.setUpi(id, value);
+        setPeople((ps) => ps.map((x) => (x.id === id ? { ...x, upiId: res.upiId } : x)));
+        return res.upiId;
+      };
+      const next = await apply(upi);
+      if (next === prev) return;
+      const text = next ? `Saved ${p.name}'s UPI ID.` : `Removed ${p.name}'s UPI ID.`;
+      if (!isOwner) return toast(text);
+      undoable(text, async () => {
+        await apply(prev);
+        toast(prev ? `${p.name}'s UPI ID is back to ${prev}.` : `${p.name}'s UPI ID removed.`);
+      });
+    }),
     addExpense: (e) => write(async () => {
       const created = await api.addExpense(e);
       setExpenses((xs) => [...xs, created]);
@@ -631,6 +650,9 @@ export default function TripView({ api, onDeleted, initialNotice = null, onLoade
                 people={people} expenses={filtered} header={<DateFilter value={filterDate} onChange={setFilterDate} />}
                 onMarkPaid={isOwner && !locked && !accessLost && !filterDate ? actions.markPaid : undefined}
                 onUnmarkPaid={isOwner && !accessLost ? actions.unmarkPaid : undefined}
+                pay={filterDate || accessLost ? undefined : {
+                  tripName: trip.name, canSaveUpi: canEdit, canReplaceUpi: isOwner && canEdit, onSaveUpi: actions.setUpi,
+                }}
               />
 
               {spend.length > 0 && (
@@ -698,6 +720,7 @@ export default function TripView({ api, onDeleted, initialNotice = null, onLoade
             <People
               people={people} expenses={expenses} canAdd={canEdit} canManage={canDelete}
               onAdd={actions.addPerson} onRemove={actions.removePerson} onSetFamily={actions.setFamily}
+              canEditUpi={canEdit} onSetUpi={actions.setUpi}
             />
           )}
 
