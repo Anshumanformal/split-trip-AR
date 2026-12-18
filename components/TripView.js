@@ -21,6 +21,7 @@ import { money as formatMoney, todayISO, prettyDate } from "@/lib/format";
 import { CurrencyProvider } from "@/lib/useMoney";
 import CurrencySelect from "./CurrencySelect";
 import { buildTripExport, tripFileName } from "@/lib/tripFile";
+import { buildTripCsv, csvFileName } from "@/lib/csv";
 import { restoreTrip, trashTrip } from "@/lib/trashApi";
 import { matchesCategory } from "@/lib/categories";
 import { computeFamilyTotals, computeTotals, computeSettlements, isPayment, normFamily, spendingOnly } from "@/lib/calc";
@@ -490,21 +491,25 @@ export default function TripView({ api, onDeleted, initialNotice = null, onLoade
     }
   }
 
-  async function exportTrip() {
+  // format: "json" (a trip file that can be imported) or "csv" (for spreadsheets).
+  async function exportTrip(format = "json") {
     setExporting(true);
     try {
       // Export the latest saved data, including anything added via the link since the page loaded.
       const fresh = await fetchLatest();
-      const blob = new Blob([JSON.stringify(buildTripExport(fresh), null, 2)], { type: "application/json" });
+      const csv = format === "csv";
+      const blob = csv
+        ? new Blob([buildTripCsv(fresh)], { type: "text/csv;charset=utf-8" })
+        : new Blob([JSON.stringify(buildTripExport(fresh), null, 2)], { type: "application/json" });
       const url = URL.createObjectURL(blob);
       const a = document.createElement("a");
       a.href = url;
-      a.download = tripFileName(fresh.trip.name);
+      a.download = csv ? csvFileName(fresh.trip.name) : tripFileName(fresh.trip.name);
       document.body.appendChild(a);
       a.click();
       a.remove();
       URL.revokeObjectURL(url);
-      toast("Trip exported.");
+      toast(csv ? "Spreadsheet downloaded." : "Trip exported.");
     } catch (e) {
       toast(`Export failed: ${e.message}`, "error");
     } finally {
@@ -599,9 +604,18 @@ export default function TripView({ api, onDeleted, initialNotice = null, onLoade
             {refreshing ? <span className="spinner" /> : <Icon name="refresh" size={16} />}
           </button>
           {spend.length > 0 && <TripReportButton getTrip={reportData} label="Report (PDF)" />}
-          <button className="btn btn-secondary" onClick={exportTrip} disabled={exporting}>
-            <Icon name="download" size={16} /> {exporting ? "Exporting…" : "Export trip"}
-          </button>
+          <Menu label="Export" trigger={(p) => (
+            <button {...p} className="btn btn-secondary" disabled={exporting}>
+              {exporting ? <span className="spinner" /> : <Icon name="download" size={16} />} {exporting ? "Exporting…" : "Export"}
+            </button>
+          )}>
+            {(close) => (
+              <>
+                <button role="menuitem" className="menu-item" onClick={() => { close(); exportTrip("json"); }}><Icon name="download" /> Trip file (to import later)</button>
+                <button role="menuitem" className="menu-item" onClick={() => { close(); exportTrip("csv"); }}><Icon name="download" /> Spreadsheet (CSV)</button>
+              </>
+            )}
+          </Menu>
           {isOwner && (
             <Menu label="Trip actions" trigger={(p) => (
               <button {...p} className="btn btn-secondary btn-icon" aria-label="Trip actions" title="Trip actions"><Icon name="more" /></button>
@@ -800,8 +814,11 @@ export default function TripView({ api, onDeleted, initialNotice = null, onLoade
                   </button>
                 </div>
                 <div className="settings-row">
-                  <div className="settings-text"><strong>Export</strong><p>Download every person and expense as a file you can import later.</p></div>
-                  <button className="btn btn-secondary" onClick={exportTrip} disabled={exporting}><Icon name="download" size={16} /> Export trip</button>
+                  <div className="settings-text"><strong>Export</strong><p>Download every person and expense as a file you can import later, or as a spreadsheet (CSV) for Excel or Google Sheets.</p></div>
+                  <div className="row" style={{ gap: "var(--space-2)", flexWrap: "wrap" }}>
+                    <button className="btn btn-secondary" onClick={() => exportTrip("json")} disabled={exporting}><Icon name="download" size={16} /> Export trip</button>
+                    <button className="btn btn-secondary" onClick={() => exportTrip("csv")} disabled={exporting}><Icon name="download" size={16} /> CSV</button>
+                  </div>
                 </div>
               </section>
               <section className="card danger-zone">
