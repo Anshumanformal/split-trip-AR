@@ -191,7 +191,7 @@ export default function TripView({ api, onDeleted, initialNotice = null, onLoade
   }, [initialNotice, toast]);
 
   useEffect(() => {
-    if (data?.trip?.name) onLoaded?.(data.trip.name);
+    if (data?.trip?.name) onLoaded?.(data.trip.name, data.permission, data.trip.id);
   }, [data?.trip?.name, onLoaded]);
 
   // UI permissions mirror what the server enforces: the trip lock always wins over link permissions.

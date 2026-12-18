@@ -3,9 +3,9 @@ import { money, prettyDate } from "@/lib/format";
 import Icon from "./ui/Icon";
 import { TripStatus } from "./ui/Primitives";
 
-export default function TripCard({ trip: t }) {
+export default function TripCard({ trip: t, onToggleFavorite }) {
   const range = t.from ? (t.from === t.to ? prettyDate(t.from) : `${prettyDate(t.from)} – ${prettyDate(t.to)}`) : "No expenses yet";
-  return (
+  const card = (
     <Link href={`/trip/?id=${t.id}`} className="card card-link trip-card" aria-label={`${t.name}, ${t.isLocked ? "locked" : "open"}, ${money(t.total, t.currency)} spent`}>
       <div className="trip-card-head">
         <div style={{ minWidth: 0 }}>
@@ -31,5 +31,19 @@ export default function TripCard({ trip: t }) {
         <span className="row" style={{ color: "var(--primary-text)", fontWeight: 600, gap: 4 }}>Open <Icon name="arrowRight" size={14} /></span>
       </div>
     </Link>
+  );
+  if (!onToggleFavorite) return card;
+  // The star sits beside the link, not inside it (a button inside a link is invalid HTML).
+  return (
+    <div className={`trip-card-wrap${t.isFavorite ? " is-favorite" : ""}`}>
+      {card}
+      <button
+        type="button" className="icon-btn trip-fav" aria-pressed={t.isFavorite}
+        aria-label={t.isFavorite ? `Unstar ${t.name}` : `Star ${t.name}`} title={t.isFavorite ? "Starred: pinned to the top. Click to unstar." : "Star to pin to the top"}
+        onClick={() => onToggleFavorite(t)}
+      >
+        <Icon name="star" size={18} fill={t.isFavorite ? "currentColor" : "none"} />
+      </button>
+    </div>
   );
 }

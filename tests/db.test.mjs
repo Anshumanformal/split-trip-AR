@@ -1273,3 +1273,19 @@ test("currency: trips have a currency; expenses paid in another one keep the ori
   assert.equal(rows.length, 2);
   assert.ok(rows.some((r) => r.split_weights && Number(Object.values(r.split_weights).sort()[0]) === 25));
 });
+
+test("favourites: only the owner can star a trip, even a locked one; not logged or shown on links", { skip }, async () => {
+  const c = await signUp();
+  const other = await signUp();
+  const trip = ok(await c.from("trips").insert({ name: "Star Trip" }).select("id,is_favorite").single());
+  assert.equal(trip.is_favorite, false);
+  ok(await c.from("trips").update({ is_locked: true }).eq("id", trip.id).select("id"));
+  const before = (await activity(c, trip.id)).length;
+  assert.equal(ok(await c.from("trips").update({ is_favorite: true }).eq("id", trip.id).select("is_favorite").single()).is_favorite, true);
+  assert.equal((await activity(c, trip.id)).length, before);
+  assert.deepEqual(ok(await other.from("trips").update({ is_favorite: false }).eq("id", trip.id).select("id")), []);
+  const link = ok(await c.from("share_links").insert({ trip_id: trip.id, permission: "editable" }).select("token").single());
+  const view = ok(await anon.rpc("trip_by_token", { p_token: link.token }));
+  assert.equal("is_favorite" in view.trip, false);
+  assert.equal(ok(await c.from("trips").select("is_favorite").eq("id", trip.id).single()).is_favorite, true);
+});

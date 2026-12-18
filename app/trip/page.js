@@ -8,6 +8,7 @@ import TripView from "@/components/TripView";
 import { Alert } from "@/components/ui/Primitives";
 import { ownerApi } from "@/lib/tripApi";
 import { historySettled } from "@/components/ui/Modal";
+import { rememberTrip } from "@/lib/recent";
 
 function OwnerTrip() {
   const params = useSearchParams();
@@ -18,6 +19,8 @@ function OwnerTrip() {
   const router = useRouter();
   const api = useMemo(() => (id ? ownerApi(id) : null), [id]);
   useBreadcrumbs([{ label: "My Trips", href: "/trips/" }, { label: name }]);
+
+  useEffect(() => { if (session && id) rememberTrip(id); }, [session, id]);
 
   useEffect(() => {
     // Drop ?imported=1 so a page refresh doesn't repeat the success message.

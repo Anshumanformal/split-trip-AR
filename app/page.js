@@ -8,6 +8,7 @@ import { useAuth } from "@/components/AuthProvider";
 import Icon from "@/components/ui/Icon";
 import { isConfigured } from "@/lib/supabase";
 import { safeNext } from "@/lib/useRequireAuth";
+import RecentLinks from "@/components/RecentLinks";
 
 const FEATURES = [
   ["scale", "Split equally or by exact amounts", "Handle shared dinners and one-off costs in the same trip."],
@@ -48,6 +49,7 @@ export default function Home() {
             </li>
           ))}
         </ul>
+        <RecentLinks />
       </div>
       <AuthForms
         initialView={recoveryLink ? "newpass" : "signin"}

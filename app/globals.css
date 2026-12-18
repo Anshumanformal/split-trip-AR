@@ -521,6 +521,16 @@ select { appearance: none; padding-right: 2.25rem; cursor: pointer;
 .trip-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(280px, 1fr)); gap: var(--space-4); }
 .trip-card { display: flex; flex-direction: column; gap: var(--space-4); padding: var(--space-5); height: 100%; }
 .trip-card-head { display: flex; align-items: flex-start; justify-content: space-between; gap: var(--space-3); }
+.trip-card-wrap { position: relative; height: 100%; }
+.trip-card-wrap .trip-card-head { padding-right: 36px; }
+.trip-fav { position: absolute; top: calc(var(--space-5) - 6px); right: calc(var(--space-5) - 8px); }
+.trip-fav[aria-pressed="true"] { color: var(--warning); }
+.trip-fav[aria-pressed="true"]:hover { color: var(--warning); }
+.recent-links { display: flex; flex-direction: column; list-style: none; padding: 0; margin: 0; }
+.recent-link { display: flex; align-items: center; gap: var(--space-3); padding: var(--space-2) 0; border-top: 1px solid var(--border); }
+.recent-link:first-child { border-top: none; }
+.recent-link a { flex: 1; min-width: 0; color: var(--text); font-weight: 600; text-decoration: none; }
+.recent-link a:hover { color: var(--primary-text); }
 .trip-card-title { font-weight: 600; font-size: var(--text-md); color: var(--text); }
 .trip-card-amount { font-size: var(--text-xl); font-weight: 700; letter-spacing: -0.02em; font-variant-numeric: tabular-nums; }
 .trip-card-meta { display: flex; gap: var(--space-4); flex-wrap: wrap; color: var(--text-3); font-size: var(--text-sm); }
@@ -796,6 +806,9 @@ select { appearance: none; padding-right: 2.25rem; cursor: pointer;
 
 /* Trash & activity */
 .trash-section { margin-top: var(--space-6); }
+.recent-section { margin-top: var(--space-6); }
+.recent-when { white-space: nowrap; }
+@media (max-width: 480px) { .recent-when { display: none; } }
 .trash-toggle {
   display: flex; align-items: center; gap: var(--space-2); width: 100%; padding: var(--space-4) var(--space-5); border: none; background: none;
   font: inherit; color: var(--text-2); text-align: left; cursor: pointer;

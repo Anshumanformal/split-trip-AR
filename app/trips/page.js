@@ -1,15 +1,18 @@
 "use client";
 
-import { useMemo, useState } from "react";
+import { useEffect, useMemo, useState } from "react";
 import { useRouter } from "next/navigation";
 import { useRequireAuth } from "@/lib/useRequireAuth";
-import { useTrips } from "@/lib/useTrips";
+import { setFavorite, useTrips } from "@/lib/useTrips";
+import { recentTrips } from "@/lib/recent";
 import { useBreadcrumbs } from "@/components/AppShell";
 import ImportTrip from "@/components/ImportTrip";
 import NewTripButton from "@/components/NewTripButton";
 import { CombinedReportButton } from "@/components/ReportButtons";
 import TripCard from "@/components/TripCard";
 import TrashList from "@/components/TrashList";
+import RecentLinks from "@/components/RecentLinks";
+import { useToast } from "@/components/ui/Toast";
 import Icon from "@/components/ui/Icon";
 import { Alert, EmptyState, Skeleton } from "@/components/ui/Primitives";
 
@@ -24,7 +27,10 @@ const SORTS = {
 export default function Trips() {
   const { session } = useRequireAuth();
   const router = useRouter();
-  const { trips, error, reload } = useTrips(session);
+  const { trips, error, reload, patch } = useTrips(session);
+  const toast = useToast();
+  const [opened, setOpened] = useState({});
+  useEffect(() => setOpened(recentTrips()), []);
   const [query, setQuery] = useState("");
   const [status, setStatus] = useState("all");
   const [sort, setSort] = useState("newest");
@@ -36,8 +42,20 @@ export default function Trips() {
     return trips
       .filter((t) => status === "all" || (status === "locked" ? t.isLocked : status === "open" ? !t.isLocked : t.outstanding > 0))
       .filter((t) => !q || t.name.toLowerCase().includes(q) || t.people.some((p) => p.name.toLowerCase().includes(q)))
-      .sort(SORTS[sort]);
-  }, [trips, query, status, sort]);
+      .sort(sort === "opened" ? (a, b) => (opened[b.id] || "").localeCompare(opened[a.id] || "") || SORTS.newest(a, b) : SORTS[sort])
+      .sort((a, b) => Number(b.isFavorite) - Number(a.isFavorite)); // stable: starred trips first, each group keeps the chosen order
+  }, [trips, query, status, sort, opened]);
+
+  async function toggleFavorite(t) {
+    const on = !t.isFavorite;
+    patch(t.id, { isFavorite: on });
+    try {
+      await setFavorite(t.id, on);
+    } catch (e) {
+      patch(t.id, { isFavorite: !on });
+      toast(`Couldn't ${on ? "star" : "unstar"} “${t.name}”. ${e.message}`, "error");
+    }
+  }
 
   if (!session) return <div className="loading">Loading…</div>;
   const count = (s) => (trips || []).filter((t) => (s === "locked" ? t.isLocked : s === "open" ? !t.isLocked : t.outstanding > 0)).length;
@@ -47,7 +65,7 @@ export default function Trips() {
       <div className="page-header">
         <div>
           <h1>My Trips</h1>
-          <p className="subtitle">Every trip you own. Search, filter and open one to manage it.</p>
+          <p className="subtitle">Every trip you own. Star the ones you use most to keep them on top.</p>
         </div>
         <div className="page-actions">
           <CombinedReportButton trips={trips} />
@@ -73,6 +91,7 @@ export default function Trips() {
           </div>
           <select className="select-sm" style={{ width: "auto" }} aria-label="Sort trips" value={sort} onChange={(e) => setSort(e.target.value)}>
             <option value="newest">Newest first</option>
+            <option value="opened">Recently opened</option>
             <option value="oldest">Oldest first</option>
             <option value="recent">Latest expense</option>
             <option value="amount">Highest spend</option>
@@ -96,8 +115,10 @@ export default function Trips() {
           </EmptyState>
         </div>
       ) : (
-        <div className="trip-grid">{visible.map((t) => <TripCard key={t.id} trip={t} />)}</div>
+        <div className="trip-grid">{visible.map((t) => <TripCard key={t.id} trip={t} onToggleFavorite={toggleFavorite} />)}</div>
       )}
+
+      <RecentLinks hideTripIds={(trips || []).map((t) => t.id)} />
 
       {trips !== null && <TrashList refreshKey={trips} onRestored={reload} />}
     </>
