@@ -28,6 +28,7 @@ A simple Next.js app for splitting trip expenses.
 Built with Next.js (static export), plain CSS, and Supabase (Postgres + Auth).
 
 - **Export trip** (on the trip page) downloads a portable `.json` file. **Import trip** (My Trips) previews it and creates a brand-new trip in your account — nothing existing is changed.
+- **Import from Splitwise:** in Splitwise, open the group and choose **Export as spreadsheet**, then pick that `.csv` in **Import trip**. People, expenses, categories and payments come across and the balances match Splitwise. The export only has each person's net amount per expense, so expenses that changed nobody's balance are skipped, and an expense paid by several people becomes one expense per payer (the preview tells you when this happens). A group with several currencies must be converted in Splitwise first.
 - **Export → Spreadsheet (CSV)** downloads the trip for Excel or Google Sheets: one row per expense or payment (date, description, category, payer, amount, original currency and rate, split type, notes), one column per person showing how that row changes their balance (+ owed to them, − they owe), and a final *Total balance* row. Text that looks like a formula is prefixed with `'` so spreadsheets don't run it. CSV files can't be imported back; use the trip file for that.
 
 ## UI

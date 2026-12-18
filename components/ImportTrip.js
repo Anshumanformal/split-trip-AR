@@ -4,14 +4,16 @@ import { useRef, useState } from "react";
 import { money, prettyDate } from "@/lib/format";
 import { MAX_FILE_BYTES, parseTripFile } from "@/lib/tripFile";
 import { importTrip } from "@/lib/tripApi";
+import { looksLikeSplitwise, splitwiseToTrip } from "@/lib/splitwise";
 import Icon from "./ui/Icon";
 import Modal from "./ui/Modal";
 import { Alert, StatCard } from "./ui/Primitives";
 
-// Import a trip file exported from SplitTripAR: pick file -> validate -> preview -> confirm.
+// Import a trip file exported from SplitTripAR, or a Splitwise group export (CSV):
+// pick file -> convert/validate -> preview -> confirm.
 export default function ImportTrip({ existingNames = [], onImported, className = "btn btn-secondary" }) {
   const input = useRef(null);
-  const [parsed, setParsed] = useState(null); // { data, preview, fileName }
+  const [parsed, setParsed] = useState(null); // { data, preview, fileName, source, warnings }
   const [error, setError] = useState("");
   const [busy, setBusy] = useState(""); // "" | "reading" | "importing"
 
@@ -33,8 +35,15 @@ export default function ImportTrip({ existingNames = [], onImported, className =
     }
     setBusy("reading");
     try {
-      const result = parseTripFile(await file.text());
-      setParsed({ ...result, fileName: file.name });
+      const text = await file.text();
+      if (looksLikeSplitwise(text)) {
+        const { data, warnings } = splitwiseToTrip(text, file.name);
+        setParsed({ ...parseTripFile(JSON.stringify(data)), fileName: file.name, source: "splitwise", warnings });
+      } else if (/\.csv$/i.test(file.name)) {
+        splitwiseToTrip(text, file.name); // throws a message explaining what this CSV is
+      } else {
+        setParsed({ ...parseTripFile(text), fileName: file.name, source: "file", warnings: [] });
+      }
     } catch (e) {
       setError(e.message);
       ev.target.value = "";
@@ -63,15 +72,15 @@ export default function ImportTrip({ existingNames = [], onImported, className =
 
   return (
     <>
-      <input ref={input} type="file" accept=".json,application/json" hidden onChange={pick} />
-      <button type="button" className={className} onClick={() => input.current?.click()} disabled={Boolean(busy)} title="Import a trip file exported from SplitTripAR">
+      <input ref={input} type="file" accept=".json,application/json,.csv,text/csv" hidden onChange={pick} />
+      <button type="button" className={className} onClick={() => input.current?.click()} disabled={Boolean(busy)} title="Import a trip file exported from SplitTripAR, or a Splitwise group export (CSV)">
         <Icon name="upload" size={16} /> {busy === "reading" ? "Reading…" : "Import trip"}
       </button>
 
       {(error || parsed) && (
         <Modal
           title={parsed ? `Import “${p.name}”?` : "Can't import this file"}
-          description={parsed ? `From ${parsed.fileName}. It will be added as a new trip in your account.` : undefined}
+          description={parsed ? `From ${parsed.source === "splitwise" ? "the Splitwise export " : ""}${parsed.fileName}. It will be added as a new trip in your account.` : undefined}
           icon={parsed ? "upload" : "alert"} iconTone={parsed ? "" : "danger"} onClose={reset}
         >
           <div className="stack">
@@ -95,6 +104,10 @@ export default function ImportTrip({ existingNames = [], onImported, className =
                     ))}
                   </ul>
                 ) : <p className="muted small">{p.people.join(", ")}</p>)}
+                {parsed.source === "splitwise" && (
+                  <p className="xs muted" style={{ margin: 0 }}>You can rename the trip after importing.</p>
+                )}
+                {parsed.warnings.map((w) => <Alert key={w} kind="warning">{w}</Alert>)}
                 {duplicate && (
                   <Alert kind="info">
                     You already have a trip named “{p.name}”. Importing creates a separate copy; your existing trip won&apos;t be changed.
