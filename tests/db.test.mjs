@@ -1289,3 +1289,72 @@ test("favourites: only the owner can star a trip, even a locked one; not logged 
   assert.equal("is_favorite" in view.trip, false);
   assert.equal(ok(await c.from("trips").select("is_favorite").eq("id", trip.id).single()).is_favorite, true);
 });
+
+test("attachments: owner and Editable links add, any viewer reads, owner removes with undo; follows the lock and the expense", { skip }, async () => {
+  const c = await signUp();
+  const other = await signUp();
+  const tripId = ok(await c.from("trips").insert({ name: "Receipts" }).select("id").single()).id;
+  const [a, b] = ok(await c.from("people").insert(["A", "B"].map((name) => ({ trip_id: tripId, name }))).select("id")).map((p) => p.id);
+  const exp = ok(await c.from("expenses").insert({ trip_id: tripId, description: "Dinner", amount: 50, paid_by: a, expense_date: "2026-12-01", split_among: [a, b] }).select("id").single());
+  const png = Buffer.concat([Buffer.from("89504e470d0a1a0a", "hex"), Buffer.alloc(40, 1)]).toString("base64");
+  const pdf = Buffer.from("%PDF-1.4\n%%EOF\n").toString("base64");
+  const link = async (permission) => ok(await c.from("share_links").insert({ trip_id: tripId, permission }).select("token").single()).token;
+  const [edit, view] = [await link("editable"), await link("readonly")];
+  const add = (cl, extra = {}) => cl.rpc("expense_file_add", { p_expense: exp.id, p_name: "bill.png", p_mime: "image/png", p_data: png, ...extra });
+
+  const f1 = ok(await add(c));
+  assert.equal(f1.size, 48);
+  assert.equal("data" in f1, false);
+  const f2 = ok(await add(anon, { p_token: edit, p_name: "a/b\u0001.pdf", p_mime: "application/pdf", p_data: pdf }));
+  assert.equal(f2.name, "a b .pdf");
+  assert.match(await errOf(add(anon, { p_token: view })), /readonly access/);
+  assert.match(await errOf(add(other)), /not found/i);
+  assert.match(await errOf(add(c, { p_mime: "image/gif" })), /Only photos/);
+  assert.match(await errOf(add(c, { p_mime: "image/jpeg" })), /valid image/);
+  assert.match(await errOf(add(c, { p_mime: "application/pdf" })), /valid PDF/);
+  const big = Buffer.concat([Buffer.from("89504e470d0a1a0a", "hex"), Buffer.alloc(2 * 1024 * 1024)]).toString("base64");
+  assert.match(await errOf(add(c, { p_data: big })), /too large/);
+
+  // Any viewer reads; outsiders and other trips' links don't.
+  const other2 = ok(await other.from("trips").insert({ name: "Other" }).select("id").single()).id;
+  const otherLink = ok(await other.from("share_links").insert({ trip_id: other2, permission: "editable" }).select("token").single()).token;
+  assert.equal(ok(await anon.rpc("expense_file_get", { p_file: f1.id, p_token: view })).data, png);
+  assert.match(await errOf(anon.rpc("expense_file_get", { p_file: f1.id, p_token: otherLink })), /isn't part/);
+  assert.match(await errOf(other.rpc("expense_file_get", { p_file: f1.id })), /not found/i);
+  assert.match(await errOf(anon.rpc("expense_file_get", { p_file: f1.id })), /not found/i);
+  assert.equal(ok(await anon.rpc("trip_files", { p_token: view })).length, 2);
+  assert.equal(ok(await c.rpc("trip_files", { p_trip: tripId })).length, 2);
+  assert.match(await errOf(anon.from("expense_files").select("id")), /permission denied/);
+
+  // Only the owner removes; undo brings it back.
+  assert.match(await errOf(other.rpc("expense_file_set_removed", { p_file: f1.id, p_remove: true })), /not found/i);
+  ok(await c.rpc("expense_file_set_removed", { p_file: f1.id, p_remove: true }));
+  assert.equal(ok(await c.rpc("trip_files", { p_trip: tripId })).length, 1);
+  assert.match(await errOf(anon.rpc("expense_file_get", { p_file: f1.id, p_token: view })), /no longer exists/);
+  ok(await c.rpc("expense_file_set_removed", { p_file: f1.id, p_remove: false }));
+  assert.equal(ok(await c.rpc("trip_files", { p_trip: tripId })).length, 2);
+
+  // At most 5 per expense.
+  for (let i = 0; i < 3; i++) ok(await add(c));
+  assert.match(await errOf(add(c)), /at most 5/);
+
+  // Deleting the expense hides its files; putting it back (Undo) restores them.
+  const row = ok(await c.from("expenses").select("*").eq("id", exp.id).single());
+  ok(await c.from("expenses").delete().eq("id", exp.id).select("id"));
+  assert.equal(ok(await c.rpc("trip_files", { p_trip: tripId })).length, 0);
+  assert.match(await errOf(c.rpc("expense_file_set_removed", { p_file: f1.id, p_remove: false })), /no longer be restored/);
+  ok(await c.from("expenses").insert(row).select("id"));
+  assert.equal(ok(await c.rpc("trip_files", { p_trip: tripId })).length, 5);
+
+  // Locked trips can't change files but can still show them.
+  ok(await c.from("trips").update({ is_locked: true }).eq("id", tripId).select("id"));
+  assert.match(await errOf(add(c)), /locked/);
+  assert.match(await errOf(c.rpc("expense_file_set_removed", { p_file: f1.id, p_remove: true })), /locked/);
+  assert.equal(ok(await anon.rpc("expense_file_get", { p_file: f2.id, p_token: view })).name, "a b .pdf");
+
+  const acts = (await activity(c, tripId)).filter((x) => x.action.startsWith("file."));
+  assert.deepEqual([...new Set(acts.map((x) => x.action))].sort(), ["file.added", "file.removed", "file.restored"]);
+  const viaLink = acts.find((x) => x.details.name === "a b .pdf");
+  assert.equal(viaLink.actor, "link");
+  assert.equal(viaLink.details.description, "Dinner");
+});

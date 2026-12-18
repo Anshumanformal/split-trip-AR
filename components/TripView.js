@@ -9,6 +9,7 @@ import ExpenseList, { CategoryFilter } from "./ExpenseList";
 import CategoryBreakdown from "./CategoryBreakdown";
 import SharePanel from "./SharePanel";
 import ActivityLog from "./ActivityLog";
+import AttachmentsModal, { useFileCache } from "./Attachments";
 import { TripReportButton } from "./ReportButtons";
 import { BarChart, HBarList, spendingSeries } from "./Charts";
 import Icon from "./ui/Icon";
@@ -130,6 +131,8 @@ export default function TripView({ api, onDeleted, initialNotice = null, onLoade
   const [adding, setAdding] = useState(false);
   const [renaming, setRenaming] = useState(false);
   const [exporting, setExporting] = useState(false);
+  const [filesFor, setFilesFor] = useState(null); // expense id whose receipts are open
+  const fileUrl = useFileCache(api);
   const formDirty = useRef(false); // unsaved changes in the open add/edit form
   const latest = useRef(null); // latest data, for undo callbacks that run after re-renders
   latest.current = data;
@@ -232,6 +235,11 @@ export default function TripView({ api, onDeleted, initialNotice = null, onLoade
   const money = (n) => formatMoney(n, currency);
   const patch = (p) => setData((d) => ({ ...d, ...p }));
   const canDelete = isOwner && !locked && !accessLost;
+  const files = data.files || [];
+  const fileCounts = {};
+  files.forEach((f) => { fileCounts[f.expenseId] = (fileCounts[f.expenseId] || 0) + 1; });
+  const filesExpense = filesFor && expenses.find((e) => e.id === filesFor);
+  const setFiles = (fn) => setData((d) => ({ ...d, files: fn(d.files || []) }));
 
   // Spending figures exclude recorded paybacks; balances and settle-up include them.
   const spend = spendingOnly(expenses);
@@ -433,6 +441,20 @@ export default function TripView({ api, onDeleted, initialNotice = null, onLoade
         toast(`Restored “${e.description}”.`);
       });
     })),
+    // Errors go to the attachments dialog, which shows them.
+    addFile: (expenseId, file) => write(async () => {
+      const f = await api.addFile(expenseId, file);
+      setFiles((fs) => [...fs, f]);
+    }),
+    removeFile: (f) => write(async () => {
+      await api.removeFile(f.id);
+      setFiles((fs) => fs.filter((x) => x.id !== f.id));
+      undoable(`Removed “${f.name}”.`, async () => {
+        const back = await api.restoreFile(f.id);
+        setFiles((fs) => (fs.some((x) => x.id === back.id) ? fs : [...fs, back]));
+        toast(`Restored “${back.name}”.`);
+      });
+    }),
     markPaid: (s) => toastErrors(() => write(() => markPaid(s))),
     unmarkPaid: (e) => toastErrors(() => write(() => unmarkPaid(e))),
     editDetails: ({ name, description, currency }) => write(async () => {
@@ -753,6 +775,7 @@ export default function TripView({ api, onDeleted, initialNotice = null, onLoade
                   people={people} expenses={visible} canEdit={canEdit} canDelete={canDelete} canUnmark={isOwner && !accessLost} showSource={isOwner}
                   tripLocked={locked}
                   onEdit={setEditing} onRemove={actions.removeExpense}
+                  fileCounts={fileCounts} onFiles={(e) => setFilesFor(e.id)}
                 />
               ) : (
                 <EmptyState
@@ -839,6 +862,13 @@ export default function TripView({ api, onDeleted, initialNotice = null, onLoade
         <Modal title="Add expense" description={`Record a payment for ${trip.name}.`} onClose={closeFormSafely}>
           <ExpenseForm people={people} onSubmit={actions.addExpense} onCancel={closeFormSafely} onDirtyChange={trackDirty} />
         </Modal>
+      )}
+      {filesExpense && (
+        <AttachmentsModal
+          expense={filesExpense} files={files.filter((f) => f.expenseId === filesExpense.id)}
+          canAdd={canEdit} getUrl={fileUrl} onClose={() => setFilesFor(null)}
+          onAdd={(file) => actions.addFile(filesExpense.id, file)} onRemove={canDelete ? actions.removeFile : null}
+        />
       )}
       {editing && canEdit && (
         <Modal title="Edit expense" onClose={closeFormSafely}>

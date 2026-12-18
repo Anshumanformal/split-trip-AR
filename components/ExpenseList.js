@@ -47,7 +47,7 @@ export function CategoryFilter({ expenses, value, onChange }) {
 }
 
 // canUnmark (admin): a recorded payment can be unmarked even on a locked trip; that reopens the trip.
-export default function ExpenseList({ people, expenses, canEdit, canDelete, canUnmark, tripLocked, showSource, onEdit, onRemove }) {
+export default function ExpenseList({ people, expenses, canEdit, canDelete, canUnmark, tripLocked, showSource, onEdit, onRemove, fileCounts, onFiles }) {
   const money = useMoney();
   const confirm = useConfirm();
   const name = (id) => people.find((p) => p.id === id)?.name ?? "(removed)";
@@ -66,7 +66,7 @@ export default function ExpenseList({ people, expenses, canEdit, canDelete, canU
         (tripLocked ? "\n\nThe trip is no longer fully settled, so it will be unlocked." : ""),
     }) : await confirm({
       title: "Delete expense?", tone: "danger", icon: "trash", confirmLabel: "Delete expense",
-      message: `“${e.description}” (${money(e.amount)}) will be permanently removed and balances will be recalculated.`,
+      message: `“${e.description}” (${money(e.amount)})${fileCounts?.[e.id] ? ` and its ${fileCounts[e.id] === 1 ? "attached file" : `${fileCounts[e.id]} attached files`}` : ""} will be permanently removed and balances will be recalculated.`,
     });
     if (ok) onRemove(e.id);
   }
@@ -124,6 +124,15 @@ export default function ExpenseList({ people, expenses, canEdit, canDelete, canU
           </div>
           <div className="expense-side">
             <span className="expense-amt">{money(e.amount)}</span>
+            {onFiles && (canEdit || fileCounts?.[e.id] > 0) && (
+              <button
+                className="icon-btn att-btn" title="Receipts & bills" onClick={() => onFiles(e)}
+                aria-label={`Receipts and bills for ${e.description}${fileCounts?.[e.id] ? ` (${fileCounts[e.id]})` : ""}`}
+              >
+                <Icon name="paperclip" size={16} />
+                {fileCounts?.[e.id] > 0 && <span className="att-count" aria-hidden="true">{fileCounts[e.id]}</span>}
+              </button>
+            )}
             {canEdit && (
               <button className="icon-btn" title="Edit expense" aria-label={`Edit ${e.description}`} onClick={() => onEdit(e)}>
                 <Icon name="edit" size={16} />

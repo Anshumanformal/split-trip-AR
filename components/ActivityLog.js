@@ -95,6 +95,12 @@ function describe(row, money) {
       return { icon: "refresh", text: <>{w} restored the trip from trash.</> };
     case "trip.imported":
       return { icon: "upload", text: <>{w} imported the trip with {d.people ?? 0} {d.people === 1 ? "person" : "people"} and {d.expenses ?? 0} {d.expenses === 1 ? "expense" : "expenses"}.</> };
+    case "file.added":
+      return { icon: "paperclip", text: <>{w} attached <B>{d.name}</B> to <Q>{d.description}</Q>.</> };
+    case "file.removed":
+      return { icon: "trash", text: <>{w} removed <B>{d.name}</B> from <Q>{d.description ?? "a deleted expense"}</Q>.</> };
+    case "file.restored":
+      return { icon: "paperclip", text: <>{w} restored <B>{d.name}</B> on <Q>{d.description ?? "a deleted expense"}</Q>.</> };
     case "link.created":
       return { icon: "link", text: <>{w} created a{d.permission === "editable" ? "n" : ""} <B>{permissionName(d.permission)}</B> share link.</> };
     case "link.permission_changed":

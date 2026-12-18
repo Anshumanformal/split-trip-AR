@@ -1459,3 +1459,204 @@ $$;
 
 revoke all on function public.import_trip(jsonb) from public, anon;
 grant execute on function public.import_trip(jsonb) to authenticated;
+
+-- ======================= Receipts and bills attached to expenses =======================
+-- Stored in the database (not Supabase Storage) because Storage policies can't check share-link
+-- tokens. Nobody reads the table directly: the functions below check the owner or the link.
+-- Anyone who can see the trip can see its files; the owner and Editable links can add them;
+-- only the owner can remove them. Files follow the trip lock. A removed file (or one whose
+-- expense was deleted) is kept for an hour so it can be restored (Undo), then purged.
+create table if not exists public.expense_files (
+  id uuid primary key default gen_random_uuid(),
+  trip_id uuid not null references public.trips on delete cascade,
+  expense_id uuid not null, -- no FK: the file outlives a deleted expense until purged, for Undo
+  name text not null check (char_length(name) between 1 and 120),
+  mime text not null check (mime in ('image/jpeg', 'image/png', 'image/webp', 'application/pdf')),
+  size int not null check (size > 0),
+  data bytea not null,
+  created_at timestamptz not null default now(),
+  deleted_at timestamptz,
+  deleted_with_expense boolean not null default false
+);
+create index if not exists expense_files_expense_idx on public.expense_files (expense_id);
+create index if not exists expense_files_trip_idx on public.expense_files (trip_id);
+create index if not exists expense_files_deleted_idx on public.expense_files (deleted_at) where deleted_at is not null;
+revoke all on public.expense_files from public, anon, authenticated;
+alter table public.expense_files enable row level security;
+
+-- Deleting an expense hides its files; putting the expense back (Undo) brings them back.
+create or replace function public.expense_files_follow()
+returns trigger language plpgsql security definer set search_path = public, pg_temp as $$
+begin
+  if tg_op = 'DELETE' then
+    if exists (select 1 from trips where id = old.trip_id) then -- not when the whole trip is going
+      update expense_files set deleted_at = now(), deleted_with_expense = true
+      where expense_id = old.id and deleted_at is null;
+    end if;
+  else
+    update expense_files set deleted_at = null, deleted_with_expense = false
+    where expense_id = new.id and deleted_with_expense and trip_id = new.trip_id;
+  end if;
+  return null;
+end;
+$$;
+revoke all on function public.expense_files_follow() from public, anon, authenticated;
+drop trigger if exists expense_files_follow on public.expenses;
+create trigger expense_files_follow after insert or delete on public.expenses
+  for each row execute function public.expense_files_follow();
+
+-- The trip a caller may use: through a share link (p_token) or as its signed-in owner.
+create or replace function public.file_trip_access(p_trip uuid, p_token text, p_write boolean)
+returns uuid language plpgsql security definer set search_path = public, pg_temp as $$
+declare
+  v_trip uuid;
+begin
+  if p_token is not null then
+    v_trip := link_trip(p_token, p_write);
+    if p_trip is not null and p_trip <> v_trip then
+      raise exception 'This file or expense isn''t part of this trip';
+    end if;
+    return v_trip;
+  end if;
+  select id into v_trip from trips where id = p_trip and owner_id = auth.uid() and deleted_at is null;
+  if v_trip is null then
+    raise exception 'Trip not found';
+  end if;
+  return v_trip;
+end;
+$$;
+revoke all on function public.file_trip_access(uuid, text, boolean) from public, anon, authenticated;
+
+create or replace function public.file_writable(p_trip uuid)
+returns void language plpgsql security definer set search_path = public, pg_temp as $$
+begin
+  if (select is_locked from trips where id = p_trip for share) then
+    raise exception 'This trip is locked by the admin. No changes can be made.';
+  end if;
+  delete from expense_files where deleted_at < now() - interval '1 hour';
+end;
+$$;
+revoke all on function public.file_writable(uuid) from public, anon, authenticated;
+
+create or replace function public.file_meta(f expense_files)
+returns json language sql immutable set search_path = public, pg_temp as $$
+  select json_build_object('id', f.id, 'expense_id', f.expense_id, 'name', f.name, 'mime', f.mime, 'size', f.size, 'created_at', f.created_at);
+$$;
+revoke all on function public.file_meta(expense_files) from public, anon, authenticated;
+
+-- Files of a trip (details only, no contents). Owner: p_trip; link: p_token.
+create or replace function public.trip_files(p_trip uuid default null, p_token text default null)
+returns json language plpgsql security definer set search_path = public, pg_temp as $$
+declare
+  v_trip uuid := file_trip_access(p_trip, p_token, false);
+begin
+  return coalesce((select json_agg(file_meta(f) order by f.created_at) from expense_files f
+                   where f.trip_id = v_trip and f.deleted_at is null), '[]'::json);
+end;
+$$;
+
+-- p_data: the file in base64. Images are shrunk in the browser before upload.
+create or replace function public.expense_file_add(p_expense uuid, p_name text, p_mime text, p_data text, p_token text default null)
+returns json language plpgsql security definer set search_path = public, pg_temp as $$
+declare
+  v_exp expenses;
+  v_bytes bytea;
+  v_name text := left(btrim(regexp_replace(coalesce(p_name, ''), '[\x00-\x1f/\\]+', ' ', 'g')), 120);
+  v_row expense_files;
+  v_valid boolean;
+begin
+  select * into v_exp from expenses where id = p_expense;
+  if v_exp.id is null or v_exp.kind <> 'expense' then
+    raise exception 'This expense no longer exists';
+  end if;
+  perform file_trip_access(v_exp.trip_id, p_token, true);
+  perform file_writable(v_exp.trip_id);
+  if p_mime not in ('image/jpeg', 'image/png', 'image/webp', 'application/pdf') then
+    raise exception 'Only photos (JPEG, PNG, WebP) and PDF files can be attached';
+  end if;
+  begin
+    v_bytes := decode(p_data, 'base64');
+  exception when others then
+    raise exception 'The file couldn''t be read';
+  end;
+  -- The contents must really be the declared type (checked by its first bytes).
+  v_valid := case p_mime
+      when 'image/jpeg' then substring(v_bytes from 1 for 3) = '\xffd8ff'::bytea
+      when 'image/png' then substring(v_bytes from 1 for 8) = '\x89504e470d0a1a0a'::bytea
+      when 'image/webp' then substring(v_bytes from 1 for 4) = '\x52494646'::bytea and substring(v_bytes from 9 for 4) = '\x57454250'::bytea
+      else substring(v_bytes from 1 for 5) = '\x255044462d'::bytea end;
+  if not coalesce(v_valid, false) then
+    raise exception 'This file isn''t a valid % file', case when p_mime = 'application/pdf' then 'PDF' else 'image' end;
+  end if;
+  if length(v_bytes) > (array[2, 3])[(p_mime = 'application/pdf')::int + 1] * 1024 * 1024 then
+    raise exception 'This file is too large (photos up to 2 MB after shrinking, PDFs up to 3 MB)';
+  end if;
+  if (select count(*) from expense_files where expense_id = p_expense and deleted_at is null) >= 5 then
+    raise exception 'An expense can have at most 5 files';
+  end if;
+  if (select coalesce(sum(size), 0) from expense_files where trip_id = v_exp.trip_id and deleted_at is null) + length(v_bytes) > 50 * 1024 * 1024 then
+    raise exception 'This trip has reached its 50 MB limit for files. Remove some to add more.';
+  end if;
+  insert into expense_files (trip_id, expense_id, name, mime, size, data)
+  values (v_exp.trip_id, p_expense, coalesce(nullif(v_name, ''), 'file'), p_mime, length(v_bytes), v_bytes)
+  returning * into v_row;
+  perform log_activity(v_exp.trip_id, 'file.added', jsonb_build_object('description', v_exp.description, 'name', v_row.name));
+  return file_meta(v_row);
+end;
+$$;
+
+-- One file with its contents (base64).
+create or replace function public.expense_file_get(p_file uuid, p_token text default null)
+returns json language plpgsql security definer set search_path = public, pg_temp as $$
+declare
+  v_row expense_files;
+begin
+  select * into v_row from expense_files where id = p_file and deleted_at is null;
+  if v_row.id is null then
+    if p_token is not null then perform link_trip(p_token, false); end if;
+    raise exception 'This file no longer exists';
+  end if;
+  perform file_trip_access(v_row.trip_id, p_token, false);
+  return json_build_object('id', v_row.id, 'name', v_row.name, 'mime', v_row.mime,
+                           'data', translate(encode(v_row.data, 'base64'), E'\n', ''));
+end;
+$$;
+
+-- Owner only. p_remove false puts back a file removed in the last hour (Undo).
+create or replace function public.expense_file_set_removed(p_file uuid, p_remove boolean)
+returns json language plpgsql security definer set search_path = public, pg_temp as $$
+declare
+  v_row expense_files;
+  v_desc text;
+begin
+  select * into v_row from expense_files where id = p_file;
+  if v_row.id is null then
+    raise exception 'This file no longer exists';
+  end if;
+  perform file_trip_access(v_row.trip_id, null, true);
+  perform file_writable(v_row.trip_id);
+  if (v_row.deleted_at is null) = (not p_remove) then
+    return file_meta(v_row); -- already done
+  end if;
+  if not p_remove then
+    if v_row.deleted_with_expense then
+      raise exception 'This file can no longer be restored';
+    end if;
+    if (select count(*) from expense_files where expense_id = v_row.expense_id and deleted_at is null) >= 5 then
+      raise exception 'An expense can have at most 5 files';
+    end if;
+  end if;
+  update expense_files set deleted_at = case when p_remove then now() end, deleted_with_expense = false
+  where id = p_file returning * into v_row;
+  select description into v_desc from expenses where id = v_row.expense_id;
+  perform log_activity(v_row.trip_id, case when p_remove then 'file.removed' else 'file.restored' end,
+                       jsonb_build_object('description', v_desc, 'name', v_row.name));
+  return file_meta(v_row);
+end;
+$$;
+
+revoke all on function public.trip_files(uuid, text), public.expense_file_add(uuid, text, text, text, text),
+  public.expense_file_get(uuid, text), public.expense_file_set_removed(uuid, boolean) from public;
+grant execute on function public.trip_files(uuid, text), public.expense_file_add(uuid, text, text, text, text),
+  public.expense_file_get(uuid, text) to anon, authenticated;
+grant execute on function public.expense_file_set_removed(uuid, boolean) to authenticated;
