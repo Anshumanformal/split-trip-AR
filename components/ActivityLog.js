@@ -72,6 +72,15 @@ function describe(row, money) {
       };
     case "trip.renamed":
       return { icon: "edit", text: <>{w} renamed the trip from <Q>{d.from}</Q> to <Q>{d.to}</Q>.</> };
+    case "trip.default_split_changed": {
+      const name = (m) => (m === "shares" ? "shares" : m === "percent" ? "percentages" : "equal");
+      return {
+        icon: "users",
+        text: d.from === d.to
+          ? <>{w} updated the default {name(d.to) === "percentages" ? "percentages" : "shares"} for new expenses.</>
+          : <>{w} changed the default split for new expenses from <B>{name(d.from)}</B> to <B>{name(d.to)}</B>.</>,
+      };
+    }
     case "trip.currency_changed":
       return { icon: "globe", text: <>{w} changed the trip currency from <B>{d.from}</B> to <B>{d.to}</B>.</> };
     case "trip.description_changed":

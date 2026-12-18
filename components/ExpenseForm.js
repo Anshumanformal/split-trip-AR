@@ -24,7 +24,8 @@ const weightStrings = (e, mode) =>
 // Shares and percentages are turned into exact amounts here (see lib/split.js); the weights are
 // saved too so the expense can be edited the same way.
 // onDirtyChange(bool) reports unsaved changes, so closing the form by mistake can ask first.
-export default function ExpenseForm({ people, onSubmit, initial = null, onCancel, onDirtyChange }) {
+// defaultSplit (the trip's default, { mode, weights }) pre-fills the split of a new expense.
+export default function ExpenseForm({ people, onSubmit, initial = null, onCancel, onDirtyChange, defaultSplit = null }) {
   const money = useMoney();
   const tripCurrency = useCurrency();
   const editing = Boolean(initial);
@@ -40,7 +41,8 @@ export default function ExpenseForm({ people, onSubmit, initial = null, onCancel
   const [date, setDate] = useState(initial?.date ?? todayISO);
   const [category, setCategory] = useState(normCategory(initial?.category) ?? ""); // "" = no category
   const [notes, setNotes] = useState(initial?.notes ?? "");
-  const [mode, setMode] = useState(() => splitModeOf(initial));
+  const preset = !initial && (defaultSplit?.mode === "shares" || defaultSplit?.mode === "percent") ? defaultSplit : null;
+  const [mode, setMode] = useState(() => (preset ? preset.mode : splitModeOf(initial)));
   // Add mode tracks who is left out (everyone, including people added later, is in by default).
   // Edit mode tracks who is in, so people added while the form is open aren't silently added to the split.
   const [picked, setPicked] = useState(() => new Set(initial ? initial.splitAmong : []));
@@ -52,7 +54,11 @@ export default function ExpenseForm({ people, onSubmit, initial = null, onCancel
     return Object.fromEntries(Object.entries(src).map(([id, v]) => [id, Number(v).toFixed(2)]));
   });
   // Typed shares and percentages, per person. A blank share counts as 1; a blank percentage as 0.
-  const [weights, setWeights] = useState(() => ({ shares: weightStrings(initial, "shares"), percent: weightStrings(initial, "percent") }));
+  const [weights, setWeights] = useState(() => {
+    const w = { shares: weightStrings(initial, "shares"), percent: weightStrings(initial, "percent") };
+    if (preset) w[preset.mode] = Object.fromEntries(Object.entries(preset.weights || {}).map(([id, v]) => [id, String(v)]));
+    return w;
+  });
   const [errors, setErrors] = useState({});
   const [busy, setBusy] = useState(false);
   const submitting = useRef(false); // blocks a double click before the button re-renders as disabled
@@ -330,6 +336,7 @@ export default function ExpenseForm({ people, onSubmit, initial = null, onCancel
           <div>
             <div className="eyebrow">Split between</div>
             <div className="xs muted" style={{ marginTop: 2 }}>{MODES.find((m) => m.key === mode).hint}</div>
+            {preset && <div className="xs muted" style={{ marginTop: 2 }}><Icon name="info" size={11} /> Pre-filled with the trip&apos;s default split. Change it here for just this expense.</div>}
           </div>
           <div className="segmented small" role="group" aria-label="Split method">
             {MODES.map((m) => (

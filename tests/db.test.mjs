@@ -1358,3 +1358,36 @@ test("attachments: owner and Editable links add, any viewer reads, owner removes
   assert.equal(viaLink.actor, "link");
   assert.equal(viaLink.details.description, "Dinner");
 });
+
+test("default split: owner sets shares or percentages for new expenses; validated, locked with the trip, shown on links", { skip }, async () => {
+  const c = await signUp();
+  const tripId = ok(await c.from("trips").insert({ name: "Families", default_split: { mode: "shares", weights: {} } }).select("id,default_split").single());
+  assert.equal(tripId.default_split, null);
+  const id = tripId.id;
+  const [a, b, x] = ok(await c.from("people").insert(["A", "B", "C"].map((name) => ({ trip_id: id, name }))).select("id")).map((p) => p.id);
+  const set = (default_split) => c.from("trips").update({ default_split }).eq("id", id).select("default_split").single();
+  assert.deepEqual(ok(await set({ mode: "percent", weights: { [a]: 60, [b]: 40, [x]: 0 }, junk: 1 })).default_split, { mode: "percent", weights: { [a]: 60, [b]: 40, [x]: 0 } });
+  assert.match(await errOf(set({ mode: "percent", weights: { [a]: 60, [b]: 30 } })), /add up to 100% \(now 90%\)/);
+  assert.match(await errOf(set({ mode: "equal", weights: {} })), /shares or by percentages/);
+  assert.match(await errOf(set({ mode: "shares", weights: { [a]: 0 } })), /at least one/);
+  assert.match(await errOf(set({ mode: "shares", weights: { [a]: -1 } })), /from 0 to/);
+  assert.match(await errOf(set({ mode: "shares", weights: { [a]: 1.555 } })), /2 decimals/);
+  assert.match(await errOf(set({ mode: "shares", weights: { [a]: "2" } })), /numbers/);
+  assert.match(await errOf(set({ mode: "shares", weights: { [crypto.randomUUID()]: 2 } })), /isn't on this trip/);
+  assert.match(await errOf(set({ mode: "shares", weights: { "not-a-uuid": 2 } })), /isn't on this trip/);
+  ok(await set({ mode: "shares", weights: { [a]: 2, [b]: 3, [x]: 1.5 } }));
+
+  const link = ok(await c.from("share_links").insert({ trip_id: id, permission: "readonly" }).select("token").single()).token;
+  assert.equal(ok(await anon.rpc("trip_by_token", { p_token: link })).trip.default_split.weights[b], 3);
+
+  // Removing a person keeps the rest of the default (the stale entry is ignored by the app).
+  ok(await c.from("people").delete().eq("id", x).select("id"));
+  assert.equal(ok(await c.from("trips").select("default_split").eq("id", id).single()).default_split.weights[b], 3);
+
+  ok(await c.from("trips").update({ is_locked: true }).eq("id", id).select("id"));
+  assert.match(await errOf(set(null)), /locked/);
+  ok(await c.from("trips").update({ is_locked: false }).eq("id", id).select("id"));
+  assert.equal(ok(await set(null)).default_split, null);
+  const acts = (await activity(c, id)).filter((r) => r.action === "trip.default_split_changed").map((r) => [r.details.from, r.details.to]);
+  assert.deepEqual(acts, [[null, "percent"], ["percent", "shares"], ["shares", null]]);
+});

@@ -10,6 +10,7 @@ import CategoryBreakdown from "./CategoryBreakdown";
 import SharePanel from "./SharePanel";
 import ActivityLog from "./ActivityLog";
 import AttachmentsModal, { useFileCache } from "./Attachments";
+import DefaultSplitModal, { describeDefaultSplit } from "./DefaultSplit";
 import { TripReportButton } from "./ReportButtons";
 import { BarChart, HBarList, spendingSeries } from "./Charts";
 import Icon from "./ui/Icon";
@@ -130,6 +131,7 @@ export default function TripView({ api, onDeleted, initialNotice = null, onLoade
   const [editing, setEditing] = useState(null); // expense being edited
   const [adding, setAdding] = useState(false);
   const [renaming, setRenaming] = useState(false);
+  const [splitting, setSplitting] = useState(false); // default split dialog
   const [exporting, setExporting] = useState(false);
   const [filesFor, setFilesFor] = useState(null); // expense id whose receipts are open
   const fileUrl = useFileCache(api);
@@ -239,6 +241,7 @@ export default function TripView({ api, onDeleted, initialNotice = null, onLoade
   const fileCounts = {};
   files.forEach((f) => { fileCounts[f.expenseId] = (fileCounts[f.expenseId] || 0) + 1; });
   const filesExpense = filesFor && expenses.find((e) => e.id === filesFor);
+  const defaultSplitInfo = describeDefaultSplit(trip.default_split, people);
   const setFiles = (fn) => setData((d) => ({ ...d, files: fn(d.files || []) }));
 
   // Spending figures exclude recorded paybacks; balances and settle-up include them.
@@ -467,6 +470,14 @@ export default function TripView({ api, onDeleted, initialNotice = null, onLoade
       undoable(next.name || next.currency ? "Trip details saved." : "Description saved.", async () => {
         patch({ trip: await api.updateTrip(prev) });
         toast("Trip details changed back.");
+      });
+    }),
+    setDefaultSplit: (next) => write(async () => {
+      const prev = trip.default_split ?? null;
+      patch({ trip: await api.updateTrip({ default_split: next }) });
+      undoable(next ? "Default split saved." : "New expenses will be split equally.", async () => {
+        patch({ trip: await api.updateTrip({ default_split: prev }) });
+        toast("Default split changed back.");
       });
     }),
   };
@@ -827,6 +838,14 @@ export default function TripView({ api, onDeleted, initialNotice = null, onLoade
                 </div>
                 <div className="settings-row">
                   <div className="settings-text">
+                    <strong>Default split for new expenses</strong>
+                    <p>{defaultSplitInfo.text} Each expense can still be split differently.</p>
+                    {defaultSplitInfo.warning && <p className="text-neg"><Icon name="alert" size={12} /> {defaultSplitInfo.warning}</p>}
+                  </div>
+                  <button className="btn btn-secondary" onClick={() => setSplitting(true)} disabled={locked || !people.length} aria-label="Change default split"><Icon name="users" size={16} /> Change</button>
+                </div>
+                <div className="settings-row">
+                  <div className="settings-text">
                     <strong>Trip status</strong>
                     <p>{locked
                       ? `Locked${trip.locked_at ? ` on ${new Date(trip.locked_at).toLocaleString("en-IN", { dateStyle: "medium", timeStyle: "short" })}` : ""}. Everyone has view-only access.`
@@ -860,7 +879,7 @@ export default function TripView({ api, onDeleted, initialNotice = null, onLoade
 
       {adding && canEdit && (
         <Modal title="Add expense" description={`Record a payment for ${trip.name}.`} onClose={closeFormSafely}>
-          <ExpenseForm people={people} onSubmit={actions.addExpense} onCancel={closeFormSafely} onDirtyChange={trackDirty} />
+          <ExpenseForm people={people} defaultSplit={trip.default_split} onSubmit={actions.addExpense} onCancel={closeFormSafely} onDirtyChange={trackDirty} />
         </Modal>
       )}
       {filesExpense && (
@@ -878,6 +897,7 @@ export default function TripView({ api, onDeleted, initialNotice = null, onLoade
           />
         </Modal>
       )}
+      {splitting && !locked && isOwner && <DefaultSplitModal people={people} split={trip.default_split} onSave={actions.setDefaultSplit} onClose={() => setSplitting(false)} />}
       {renaming && !locked && <DetailsModal name={trip.name} description={trip.description} currency={currency} canChangeCurrency={!expenses.length} onSave={actions.editDetails} onClose={() => setRenaming(false)} />}
     </div>
     </CurrencyProvider>
