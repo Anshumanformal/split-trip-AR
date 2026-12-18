@@ -1,38 +1,16 @@
 "use client";
 
-import { useEffect, useMemo, useState } from "react";
+import { useMemo, useState } from "react";
 import { useMoney } from "@/lib/useMoney";
 import { detectPlatform, iosAppLinks, normUpi, upiError, upiLink } from "@/lib/upi";
 import Modal from "./ui/Modal";
+import QrCode from "./QrCode";
 import Icon from "./ui/Icon";
 import { Field } from "./ui/Primitives";
 
-// QR code of a UPI link, for paying from another phone. Loaded on demand; always dark on white so it scans.
+// QR code of a UPI link, for paying from another phone.
 function UpiQr({ text }) {
-  const [qr, setQr] = useState(null);
-  useEffect(() => {
-    let live = true;
-    import("qrcode-generator").then(({ default: qrcode }) => {
-      const q = qrcode(0, "M");
-      q.addData(text);
-      q.make();
-      const n = q.getModuleCount();
-      let d = "";
-      for (let r = 0; r < n; r++) for (let c = 0; c < n; c++) if (q.isDark(r, c)) d += `M${c} ${r}h1v1h-1z`;
-      if (live) setQr({ n, d });
-    });
-    return () => { live = false; };
-  }, [text]);
-  return (
-    <div className="upi-qr">
-      {qr ? (
-        <svg viewBox={`-4 -4 ${qr.n + 8} ${qr.n + 8}`} role="img" aria-label="UPI payment QR code" shapeRendering="crispEdges">
-          <rect x="-4" y="-4" width={qr.n + 8} height={qr.n + 8} fill="#fff" />
-          <path d={qr.d} fill="#000" />
-        </svg>
-      ) : <span className="spinner" />}
-    </div>
-  );
+  return <QrCode text={text} label="UPI payment QR code" />;
 }
 
 function CopyRow({ label, value, display }) {

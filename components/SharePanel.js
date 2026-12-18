@@ -3,14 +3,43 @@
 import { useRef, useState } from "react";
 import { shareUrl } from "@/lib/supabase";
 import Icon from "./ui/Icon";
+import Modal from "./ui/Modal";
+import QrCode, { downloadQrPng } from "./QrCode";
 import { useConfirm } from "./ui/Confirm";
 import { useToast } from "./ui/Toast";
 import { Alert, EmptyState, PermissionBadge } from "./ui/Primitives";
 
 const LABEL = { editable: "Editable", readonly: "Readonly" };
 
+// Large QR of a share link, for someone sitting nearby to scan, with a PNG download for printing or sending.
+function LinkQr({ trip, link, url, onClose }) {
+  const toast = useToast();
+  const kind = link.permission === "editable" ? "Scan to add expenses" : "Scan to see the expenses";
+  async function download() {
+    try {
+      const slug = trip.name.toLowerCase().replace(/[^a-z0-9]+/g, "-").replace(/^-|-$/g, "") || "trip";
+      await downloadQrPng(url, `splittripar-${slug}-${link.permission}-qr.png`, [trip.name, kind]);
+    } catch (e) {
+      toast(`Couldn't create the image: ${e.message}`, "error");
+    }
+  }
+  return (
+    <Modal title={`${LABEL[link.permission]} link QR code`} icon="qr" onClose={onClose} description={`Anyone who scans it can ${link.permission === "editable" ? "see and add expenses to" : "see"} “${trip.name}”, just like with the link.`}>
+      <div className="upi-qr-wrap">
+        <QrCode text={url} label={`QR code of the ${LABEL[link.permission].toLowerCase()} link`} className="upi-qr link-qr" />
+        <span className="xs muted" style={{ wordBreak: "break-all" }}>{url}</span>
+      </div>
+      <div className="modal-foot">
+        <button type="button" className="btn btn-secondary" onClick={onClose}>Close</button>
+        <button type="button" className="btn btn-primary" onClick={download}><Icon name="download" size={16} /> Download PNG</button>
+      </div>
+    </Modal>
+  );
+}
+
 function LinkRow({ trip, link, busy, onPermission, onRevoke }) {
   const [copied, setCopied] = useState(false);
+  const [showQr, setShowQr] = useState(false);
   const url = shareUrl(link.token);
   const message = link.permission === "editable"
     ? `Add your expenses for "${trip.name}" here: ${url}`
@@ -52,7 +81,9 @@ function LinkRow({ trip, link, busy, onPermission, onRevoke }) {
         </button>
         <a className="btn btn-secondary" target="_blank" rel="noreferrer" title="Share on WhatsApp"
           href={`https://wa.me/?text=${encodeURIComponent(message)}`}><Icon name="message" size={16} /> WhatsApp</a>
+        <button className="btn btn-secondary" onClick={() => setShowQr(true)} title="Show QR code"><Icon name="qr" size={16} /> QR</button>
       </div>
+      {showQr && <LinkQr trip={trip} link={link} url={url} onClose={() => setShowQr(false)} />}
     </li>
   );
 }
