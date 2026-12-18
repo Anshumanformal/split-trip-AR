@@ -5,12 +5,14 @@ import { useRouter } from "next/navigation";
 import { createTrip } from "@/lib/useTrips";
 import Icon from "./ui/Icon";
 import Modal from "./ui/Modal";
+import CurrencySelect from "./CurrencySelect";
 
 export default function NewTripButton({ className = "btn btn-primary", label = "New trip" }) {
   const router = useRouter();
   const [open, setOpen] = useState(false);
   const [name, setName] = useState("");
   const [description, setDescription] = useState("");
+  const [currency, setCurrency] = useState("INR");
   const [error, setError] = useState("");
   const [busy, setBusy] = useState(false);
 
@@ -21,7 +23,7 @@ export default function NewTripButton({ className = "btn btn-primary", label = "
     setBusy(true);
     setError("");
     try {
-      const trip = await createTrip(n, description);
+      const trip = await createTrip(n, description, currency);
       router.push(`/trip/?id=${trip.id}`);
     } catch (e) {
       setError(e.message);
@@ -43,6 +45,11 @@ export default function NewTripButton({ className = "btn btn-primary", label = "
             <label className="field">
               <span>Description <span className="muted">(optional)</span></span>
               <textarea rows={2} maxLength={500} placeholder="Where, when, anything worth remembering" value={description} onChange={(e) => setDescription(e.target.value)} />
+            </label>
+            <label className="field">
+              <span>Currency</span>
+              <CurrencySelect value={currency} onChange={setCurrency} />
+              <span className="field-hint">Balances and settling up are in this currency. Expenses paid in other currencies are converted.</span>
             </label>
             <div className="modal-foot">
               <button type="button" className="btn btn-secondary" onClick={() => setOpen(false)} disabled={busy}>Cancel</button>

@@ -1,10 +1,11 @@
 "use client";
 
-import { money } from "@/lib/format";
+import { useMoney } from "@/lib/useMoney";
 import { categoryBreakdown } from "@/lib/categories";
 
 // Dashboard card: spending per category (payments ignored). Renders nothing without spending.
 export default function CategoryBreakdown({ expenses }) {
+  const money = useMoney();
   const rows = categoryBreakdown(expenses);
   if (!rows.length) return null;
   const max = Math.max(...rows.map((r) => r.amountC), 0);

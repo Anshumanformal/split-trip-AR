@@ -5,7 +5,8 @@ import Icon from "./ui/Icon";
 import { Alert, EmptyState, Skeleton } from "./ui/Primitives";
 import { familyLabel } from "./families";
 import { loadActivity } from "@/lib/activityApi";
-import { money, prettyDate } from "@/lib/format";
+import { prettyDate } from "@/lib/format";
+import { useMoney } from "@/lib/useMoney";
 
 // Local copy of the category labels, so this view doesn't depend on lib/categories.
 const CATEGORY = {
@@ -15,10 +16,10 @@ const CATEGORY = {
 const categoryName = (c) => (c ? CATEGORY[c] || c.charAt(0).toUpperCase() + c.slice(1) : "Uncategorised");
 const permissionName = (p) => (p === "editable" ? "Editable" : p === "readonly" ? "Readonly" : p || "unknown");
 
-const FIELD = { description: "Description", amount: "Amount", paid_by: "Paid by", expense_date: "Date", split: "Split", category: "Category", notes: "Notes" };
+const FIELD = { description: "Description", amount: "Amount", paid_by: "Paid by", expense_date: "Date", split: "Split", category: "Category", notes: "Notes", original: "Paid in" };
 const FIELD_ORDER = Object.keys(FIELD);
 
-function fieldValue(field, v) {
+function fieldValue(field, v, money) {
   if (field === "category") return categoryName(v);
   if (v === null || v === undefined || v === "") return "—";
   if (field === "amount") return money(v);
@@ -37,7 +38,7 @@ function who(row) {
 }
 
 // { icon, text } for one activity row. Unknown actions still render something readable.
-function describe(row) {
+function describe(row, money) {
   const d = row.details || {};
   const w = who(row);
   switch (row.action) {
@@ -71,6 +72,8 @@ function describe(row) {
       };
     case "trip.renamed":
       return { icon: "edit", text: <>{w} renamed the trip from <Q>{d.from}</Q> to <Q>{d.to}</Q>.</> };
+    case "trip.currency_changed":
+      return { icon: "globe", text: <>{w} changed the trip currency from <B>{d.from}</B> to <B>{d.to}</B>.</> };
     case "trip.description_changed":
       return {
         icon: "edit",
@@ -106,6 +109,7 @@ function describe(row) {
 }
 
 function Changes({ changes }) {
+  const money = useMoney();
   const fields = Object.keys(changes || {}).sort((a, b) => {
     const ia = FIELD_ORDER.indexOf(a), ib = FIELD_ORDER.indexOf(b);
     return (ia < 0 ? 99 : ia) - (ib < 0 ? 99 : ib);
@@ -118,9 +122,9 @@ function Changes({ changes }) {
         return (
           <li key={f}>
             <span className="muted">{FIELD[f] || f}:</span>{" "}
-            <span className="activity-old">{fieldValue(f, from)}</span>
+            <span className="activity-old">{fieldValue(f, from, money)}</span>
             {" → "}
-            <span className="strong">{fieldValue(f, to)}</span>
+            <span className="strong">{fieldValue(f, to, money)}</span>
           </li>
         );
       })}
@@ -154,6 +158,7 @@ function groupByDay(rows) {
 // Owner-only change history of one trip. refreshKey changes whenever the trip data reloads,
 // which re-fetches the newest page (keeping any older pages already loaded when they still connect).
 export default function ActivityLog({ tripId, refreshKey }) {
+  const money = useMoney();
   const [rows, setRows] = useState(null);
   const [hasMore, setHasMore] = useState(false);
   const [error, setError] = useState("");
@@ -232,7 +237,7 @@ export default function ActivityLog({ tripId, refreshKey }) {
               <h3 className="eyebrow">{dayTitle(day.key)}</h3>
               <ol className="activity-list">
                 {day.rows.map((r) => {
-                  const { icon, text } = describe(r);
+                  const { icon, text } = describe(r, money);
                   return (
                     <li key={r.id} className="activity-item">
                       <span className={`activity-icon${r.actor === "link" ? " via-link" : ""}`} aria-hidden="true"><Icon name={icon} size={14} /></span>

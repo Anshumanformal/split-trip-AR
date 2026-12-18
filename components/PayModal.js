@@ -1,7 +1,7 @@
 "use client";
 
 import { useEffect, useMemo, useState } from "react";
-import { money } from "@/lib/format";
+import { useMoney } from "@/lib/useMoney";
 import { detectPlatform, iosAppLinks, normUpi, upiError, upiLink } from "@/lib/upi";
 import Modal from "./ui/Modal";
 import Icon from "./ui/Icon";
@@ -66,6 +66,7 @@ function CopyRow({ label, value, display }) {
 // canSaveUpi: may save a UPI ID for someone who has none. canReplaceUpi (owner): may also change a saved one.
 // onMarkPaid: set when the viewer may mark payments as paid (owner, open trip).
 export default function PayModal({ s, fromName, toName, payee, tripName, canSaveUpi, canReplaceUpi, onSaveUpi, onMarkPaid, onClose }) {
+  const money = useMoney();
   const platform = useMemo(() => detectPlatform(), []);
   const saved = payee.upiId || "";
   const [upi, setUpi] = useState(saved); // the UPI ID used for this payment

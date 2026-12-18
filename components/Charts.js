@@ -1,7 +1,8 @@
-import { money } from "@/lib/format";
+import { useMoney } from "@/lib/useMoney";
 
 // Lightweight CSS charts for real data only. Values are rupees.
 export function BarChart({ data, label }) {
+  const money = useMoney();
   const max = Math.max(...data.map((d) => d.value), 0);
   return (
     <div className="bars" role="img" aria-label={`${label}: ${data.map((d) => `${d.label} ${money(d.value)}`).join(", ")}`}>
@@ -18,6 +19,7 @@ export function BarChart({ data, label }) {
 }
 
 export function HBarList({ items, tone }) {
+  const money = useMoney();
   const max = Math.max(...items.map((i) => i.value), 0);
   return (
     <ul className="hbars">

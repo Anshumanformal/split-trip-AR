@@ -51,6 +51,8 @@ export function CombinedReportButton({ trips, className = "btn btn-secondary" })
   const chosen = useMemo(() => list.filter((t) => picked.has(t.id)), [list, picked]);
   const expenseCount = chosen.reduce((s, t) => s + t.spend.length, 0);
   const total = chosen.reduce((s, t) => s + t.total, 0);
+  const currencies = [...new Set(chosen.map((t) => t.currency || "INR"))];
+  const mixed = currencies.length > 1;
 
   function show() {
     setPicked(new Set(list.map((t) => t.id)));
@@ -94,21 +96,26 @@ export function CombinedReportButton({ trips, className = "btn btn-secondary" })
               <label key={t.id} className="check report-pick">
                 <input type="checkbox" checked={picked.has(t.id)} onChange={() => toggle(t.id)} />
                 <span className="truncate" style={{ flex: 1 }}>{t.name}{t.isLocked && <span className="muted xs"> · Locked</span>}</span>
-                <span className="muted small tabular">{t.spend.length} exp · {money(t.total)}</span>
+                <span className="muted small tabular">{t.spend.length} exp · {money(t.total, t.currency)}</span>
               </label>
             ))}
           </div>
           <div className="report-preview" aria-live="polite">
             <div><span className="eyebrow">Trips</span><strong className="tabular">{chosen.length}</strong></div>
             <div><span className="eyebrow">Expenses</span><strong className="tabular">{expenseCount}</strong></div>
-            <div><span className="eyebrow">Total</span><strong className="tabular">{money(total)}</strong></div>
+            <div><span className="eyebrow">Total</span><strong className="tabular">{mixed ? "—" : money(total, currencies[0])}</strong></div>
           </div>
+          {mixed && (
+            <div className="alert alert-warning" role="alert" style={{ marginTop: "var(--space-3)" }}>
+              <Icon name="alert" /><div className="alert-body">These trips use different currencies ({currencies.join(", ")}). Pick trips with the same currency.</div>
+            </div>
+          )}
           <p className="xs muted" style={{ marginTop: "var(--space-3)" }}>
             Includes totals, trip comparison, spending over time, families and people across trips (matched by name), largest expenses, and balances with settle-up for every trip.
           </p>
           <div className="modal-foot">
             <button type="button" className="btn btn-secondary" onClick={() => setOpen(false)} disabled={busy}>Cancel</button>
-            <button className="btn btn-primary" onClick={download} disabled={busy || !chosen.length || !expenseCount}>
+            <button className="btn btn-primary" onClick={download} disabled={busy || !chosen.length || !expenseCount || mixed}>
               {busy ? <span className="spinner" /> : <Icon name="download" size={16} />} {busy ? "Preparing…" : "Download PDF"}
             </button>
           </div>

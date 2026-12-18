@@ -53,7 +53,7 @@ test("parses a valid export and builds the preview", () => {
   const { data, preview } = roundTrip(buildTripExport(sampleTrip()));
   assert.equal(data.expenses.length, 2);
   assert.deepEqual(preview, {
-    name: "Goa Trip", description: "", people: ["Anshuman", "Bob", "Chitra"], expenseCount: 2, categorised: 0, total: 400,
+    name: "Goa Trip", description: "", currency: "INR", people: ["Anshuman", "Bob", "Chitra"], expenseCount: 2, categorised: 0, total: 400,
     families: [
       { name: "Anshuman", people: ["Anshuman"], isFamily: false },
       { name: "Bob", people: ["Bob"], isFamily: false },
@@ -274,4 +274,20 @@ test("invalid categories and categorised payments are rejected", () => {
   }
   assert.throws(() => roundTrip(withCategory("food", "settlement")), /Expense #2: payments have no category/);
   assert.doesNotThrow(() => roundTrip(withCategory(null, "settlement")));
+});
+
+test("currency: trip currency and expenses paid in another currency round-trip and are checked", () => {
+  const t = sampleTrip();
+  t.trip = { ...t.trip, currency: "EUR" };
+  t.expenses[1] = { ...t.expenses[1], originalAmount: 324.32, originalCurrency: "USD", conversionRate: 0.925 };
+  const f = buildTripExport(t);
+  assert.equal(f.trip.currency, "EUR");
+  assert.deepEqual(f.expenses.find((e) => e.original).original, { amount: 324.32, currency: "USD", rate: 0.925 });
+  assert.equal(roundTrip(f).preview.currency, "EUR");
+  assert.equal("currency" in buildTripExport(sampleTrip()).trip, false);
+  const withOrig = (o, i = f.expenses.findIndex((e) => e.original)) => ({ ...f, expenses: f.expenses.map((e, j) => (j === i ? { ...e, original: o } : e)) });
+  assert.throws(() => roundTrip({ ...f, trip: { ...f.trip, currency: "euro" } }), /currency/);
+  assert.throws(() => roundTrip(withOrig({ amount: 324.32, currency: "EUR", rate: 0.925 })), /trip's currency/);
+  assert.throws(() => roundTrip(withOrig({ amount: 400, currency: "USD", rate: 0.925 })), /times the rate/);
+  assert.throws(() => roundTrip(withOrig({ amount: 324.32, currency: "USD", rate: 0 })), /original amount/);
 });

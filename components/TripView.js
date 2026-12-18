@@ -17,7 +17,9 @@ import Modal from "./ui/Modal";
 import { useConfirm } from "./ui/Confirm";
 import { useToast } from "./ui/Toast";
 import { Alert, EmptyState, Skeleton, StatCard, TripStatus, PermissionBadge } from "./ui/Primitives";
-import { money, todayISO, prettyDate } from "@/lib/format";
+import { money as formatMoney, todayISO, prettyDate } from "@/lib/format";
+import { CurrencyProvider } from "@/lib/useMoney";
+import CurrencySelect from "./CurrencySelect";
 import { buildTripExport, tripFileName } from "@/lib/tripFile";
 import { restoreTrip, trashTrip } from "@/lib/trashApi";
 import { matchesCategory } from "@/lib/categories";
@@ -63,9 +65,10 @@ function TripSkeleton() {
   );
 }
 
-function DetailsModal({ name, description, onSave, onClose }) {
+function DetailsModal({ name, description, currency, canChangeCurrency, onSave, onClose }) {
   const [value, setValue] = useState(name);
   const [desc, setDesc] = useState(description || "");
+  const [cur, setCur] = useState(currency);
   const [error, setError] = useState("");
   const [busy, setBusy] = useState(false);
   async function submit(ev) {
@@ -73,10 +76,10 @@ function DetailsModal({ name, description, onSave, onClose }) {
     const n = value.trim();
     const d = desc.trim();
     if (!n) return setError("Enter a trip name.");
-    if (n === name && d === (description || "")) return onClose();
+    if (n === name && d === (description || "") && cur === currency) return onClose();
     setBusy(true);
     try {
-      await onSave({ name: n.slice(0, 60), description: d.slice(0, 500) });
+      await onSave({ name: n.slice(0, 60), description: d.slice(0, 500), currency: cur });
       onClose();
     } catch (e) {
       setError(e.message);
@@ -95,6 +98,11 @@ function DetailsModal({ name, description, onSave, onClose }) {
           <span>Description <span className="muted">(optional)</span></span>
           <textarea rows={3} maxLength={500} placeholder="Where, when, anything worth remembering" value={desc} onChange={(e) => setDesc(e.target.value)} />
           <span className="field-hint">{desc.trim().length}/500</span>
+        </label>
+        <label className="field">
+          <span>Currency</span>
+          <CurrencySelect value={cur} onChange={setCur} disabled={!canChangeCurrency} />
+          <span className="field-hint">{canChangeCurrency ? "Balances and settling up are in this currency." : "The currency can only be changed before any expenses are added."}</span>
         </label>
         <div className="modal-foot">
           <button type="button" className="btn btn-secondary" onClick={onClose}>Cancel</button>
@@ -219,6 +227,8 @@ export default function TripView({ api, onDeleted, initialNotice = null, onLoade
   if (!data) return <TripSkeleton />;
 
   const { trip, people, expenses } = data;
+  const currency = trip.currency || "INR";
+  const money = (n) => formatMoney(n, currency);
   const patch = (p) => setData((d) => ({ ...d, ...p }));
   const canDelete = isOwner && !locked && !accessLost;
 
@@ -424,13 +434,14 @@ export default function TripView({ api, onDeleted, initialNotice = null, onLoade
     })),
     markPaid: (s) => toastErrors(() => write(() => markPaid(s))),
     unmarkPaid: (e) => toastErrors(() => write(() => unmarkPaid(e))),
-    editDetails: ({ name, description }) => write(async () => {
-      const prev = { name: trip.name, description: trip.description || null };
+    editDetails: ({ name, description, currency }) => write(async () => {
+      const prev = { name: trip.name, description: trip.description || null, currency: trip.currency || "INR" };
       const next = {};
       if (name !== prev.name) next.name = name;
       if ((description || null) !== prev.description) next.description = description || null;
+      if (currency && currency !== prev.currency) next.currency = currency;
       patch({ trip: await api.updateTrip(next) });
-      undoable(next.name ? "Trip details saved." : "Description saved.", async () => {
+      undoable(next.name || next.currency ? "Trip details saved." : "Description saved.", async () => {
         patch({ trip: await api.updateTrip(prev) });
         toast("Trip details changed back.");
       });
@@ -504,7 +515,7 @@ export default function TripView({ api, onDeleted, initialNotice = null, onLoade
   // Report uses the latest saved data, like export does.
   async function reportData() {
     const fresh = await fetchLatest();
-    return { id: fresh.trip.id, name: fresh.trip.name, description: fresh.trip.description || "", isLocked: Boolean(fresh.trip.is_locked), people: fresh.people, expenses: fresh.expenses };
+    return { id: fresh.trip.id, name: fresh.trip.name, description: fresh.trip.description || "", currency: fresh.trip.currency || "INR", isLocked: Boolean(fresh.trip.is_locked), people: fresh.people, expenses: fresh.expenses };
   }
 
   // Moves the trip to the trash (recoverable for 30 days from My Trips), so a plain confirm is enough.
@@ -566,6 +577,7 @@ export default function TripView({ api, onDeleted, initialNotice = null, onLoade
   };
 
   return (
+    <CurrencyProvider value={currency}>
     <div className="trip-layout">
       <div className="trip-hero">
         <div style={{ minWidth: 0 }}>
@@ -684,7 +696,8 @@ export default function TripView({ api, onDeleted, initialNotice = null, onLoade
                 people={people} expenses={filtered} header={<DateFilter value={filterDate} onChange={setFilterDate} />}
                 onMarkPaid={isOwner && !locked && !accessLost && !filterDate ? actions.markPaid : undefined}
                 onUnmarkPaid={isOwner && !accessLost ? actions.unmarkPaid : undefined}
-                pay={filterDate || accessLost ? undefined : {
+                // UPI payments are rupees only.
+                pay={filterDate || accessLost || currency !== "INR" ? undefined : {
                   tripName: trip.name, canSaveUpi: canEdit, canReplaceUpi: isOwner && canEdit, onSaveUpi: actions.setUpi,
                 }}
               />
@@ -818,7 +831,8 @@ export default function TripView({ api, onDeleted, initialNotice = null, onLoade
           />
         </Modal>
       )}
-      {renaming && !locked && <DetailsModal name={trip.name} description={trip.description} onSave={actions.editDetails} onClose={() => setRenaming(false)} />}
+      {renaming && !locked && <DetailsModal name={trip.name} description={trip.description} currency={currency} canChangeCurrency={!expenses.length} onSave={actions.editDetails} onClose={() => setRenaming(false)} />}
     </div>
+    </CurrencyProvider>
   );
 }

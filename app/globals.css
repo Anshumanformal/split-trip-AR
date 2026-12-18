@@ -840,3 +840,11 @@ select { appearance: none; padding-right: 2.25rem; cursor: pointer;
   .split-row .split-weight input[type="number"] { width: 72px; }
   .split-weight > .muted { display: none; }
 }
+
+/* Amount with the currency it was paid in */
+.amount-input { display: flex; gap: var(--space-2); }
+.amount-input > .input-group { flex: 1; min-width: 0; }
+.amount-input > .currency-pick { width: auto; flex: none; padding-right: 1.75rem; }
+.rate-row { display: flex; align-items: center; gap: var(--space-2); flex-wrap: wrap; }
+.rate-row > input { width: 9rem; flex: none; }
+.orig-amount { color: var(--text-3); font-size: var(--text-xs); font-weight: 400; }

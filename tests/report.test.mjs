@@ -75,6 +75,7 @@ test("trip report has trip-specific insights", () => {
 test("PDF helpers format money and strip unsupported characters", () => {
   assert.equal(pdfMoney(12345678), "Rs 1,23,456.78");
   assert.equal(pdfMoney(-500, { sign: true }), "-Rs 5.00");
+  assert.equal(pdfMoney(12345678, { currency: "USD" }), "USD 123,456.78");
   assert.equal(pdfText("Café – “trip” ₹"), 'Cafe - "trip" ?');
   assert.equal(reportFileName(new Date(2026, 5, 1), "Goa 2026!"), "splittrip-goa-2026-report-2026-06-01.pdf");
   assert.equal(reportFileName(new Date(2026, 5, 1)), "splittrip-combined-report-2026-06-01.pdf");
@@ -251,4 +252,12 @@ test("PDFs render with and without categories", async () => {
     const doc = await createReportPdf(r);
     assert.equal(new TextDecoder().decode(doc.output("arraybuffer").slice(0, 5)), "%PDF-");
   }
+});
+
+test("reports cover one currency: mixed currencies are rejected", async () => {
+  assert.equal(buildTripReport({ ...goa, currency: "USD" }).currency, "USD");
+  assert.equal(buildTripReport(goa).currency, "INR");
+  assert.throws(() => buildCombinedReport([goa, { ...goa, id: "t9", currency: "EUR" }]), /different currencies \(INR, EUR\)/);
+  const doc = await createReportPdf(buildTripReport({ ...goa, currency: "USD" }));
+  assert.ok(doc.output().length > 1000);
 });

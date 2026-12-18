@@ -2,7 +2,7 @@
 
 import { useRef, useState } from "react";
 import { computeFamilyTotals, computeTotals, normFamily, spendingOnly } from "@/lib/calc";
-import { money } from "@/lib/format";
+import { useMoney } from "@/lib/useMoney";
 import Icon from "./ui/Icon";
 import { useConfirm } from "./ui/Confirm";
 import { useToast } from "./ui/Toast";
@@ -98,6 +98,7 @@ function FamilyEditor({ person, names, onSave, onClose }) {
 // canEditUpi (owner or editable link, open trip): add UPI IDs; only the owner (canManage) can change or remove one.
 // onAddMany (owner, open trip): add several people picked from My people.
 export default function People({ people, expenses, canAdd = true, canManage, onAdd, onAddMany, onRemove, onSetFamily, canEditUpi, onSetUpi }) {
+  const money = useMoney();
   const confirm = useConfirm();
   const toast = useToast();
   const [name, setName] = useState("");

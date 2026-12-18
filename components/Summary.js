@@ -1,6 +1,6 @@
 import { useEffect, useState } from "react";
 import { computeFamilyTotals, computeTotals, computeSettlements, isPayment, spendingOnly } from "@/lib/calc";
-import { money } from "@/lib/format";
+import { useMoney } from "@/lib/useMoney";
 import Icon from "./ui/Icon";
 import { Avatar, EmptyState } from "./ui/Primitives";
 import { familyIndex, headcount } from "./families";
@@ -16,6 +16,7 @@ import PayModal from "./PayModal";
 // pay (anyone, when balances aren't filtered): { tripName, canSaveUpi, canReplaceUpi, onSaveUpi } shows a
 // Pay button per suggested payment, which opens a UPI app with the receiver's UPI ID and the amount.
 export default function Summary({ people, expenses, header, onMarkPaid, onUnmarkPaid, pay }) {
+  const money = useMoney();
   const fam = familyIndex(people);
   const spent = computeFamilyTotals(people, computeTotals(people, spendingOnly(expenses)));
   const totals = computeFamilyTotals(people, computeTotals(people, expenses));

@@ -1,6 +1,7 @@
 "use client";
 
-import { money } from "@/lib/format";
+import { useMoney } from "@/lib/useMoney";
+import { money as formatMoney } from "@/lib/format";
 import { weightLabel } from "@/lib/split";
 import { CATEGORIES, NO_CATEGORY, categoryColor, categoryLabel, isCategory } from "@/lib/categories";
 import Icon from "./ui/Icon";
@@ -47,6 +48,7 @@ export function CategoryFilter({ expenses, value, onChange }) {
 
 // canUnmark (admin): a recorded payment can be unmarked even on a locked trip; that reopens the trip.
 export default function ExpenseList({ people, expenses, canEdit, canDelete, canUnmark, tripLocked, showSource, onEdit, onRemove }) {
+  const money = useMoney();
   const confirm = useConfirm();
   const name = (id) => people.find((p) => p.id === id)?.name ?? "(removed)";
   // Paybacks are between families (a single person is their own family, shown by name).
@@ -105,12 +107,19 @@ export default function ExpenseList({ people, expenses, canEdit, canDelete, canU
               {" · "}
               {e.shares && (e.splitMode === "shares" || e.splitMode === "percent")
                 ? `${e.splitMode === "shares" ? "By shares" : "By %"}: ${Object.entries(e.shares).map(([id, amt]) => `${name(id)} ${weightLabel(e.splitMode, e.splitWeights?.[id]) ?? ""} (${money(amt)})`).join(", ")}`
+                : e.shares && e.originalCurrency && e.splitWeights
+                ? Object.entries(e.splitWeights).map(([id, amt]) => `${name(id)} ${formatMoney(amt, e.originalCurrency)}`).join(", ")
                 : e.shares
                 ? Object.entries(e.shares).map(([id, amt]) => `${name(id)} ${money(amt)}`).join(", ")
                 : e.splitAmong.length === people.length && people.length > 1
                   ? `Split equally among everyone (${e.splitAmong.length})`
                   : `Split equally: ${e.splitAmong.map(name).join(", ")}`}
             </div>
+            {e.originalCurrency && (
+              <div className="orig-amount tabular">
+                Paid {formatMoney(e.originalAmount, e.originalCurrency)} · 1 {e.originalCurrency} = {+e.conversionRate} {"→"} {money(e.amount)}
+              </div>
+            )}
             {e.notes && <div className="expense-notes" title={e.notes}><Icon name="message" size={12} /> {e.notes}</div>}
           </div>
           <div className="expense-side">

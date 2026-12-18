@@ -4,7 +4,7 @@
 import { test, before } from "node:test";
 import assert from "node:assert/strict";
 import { createClient } from "@supabase/supabase-js";
-import { buildTripExport } from "../lib/tripFile.js";
+import { buildTripExport, parseTripFile } from "../lib/tripFile.js";
 import { computeSettlements, computeTotals } from "../lib/calc.js";
 import { todayISO } from "../lib/format.js";
 
@@ -21,6 +21,8 @@ const toExpense = (r) => ({
   id: r.id, description: r.description, amount: Number(r.amount), paidBy: r.paid_by, date: r.expense_date,
   splitAmong: r.split_among, shares: r.shares, addedVia: r.added_via, kind: r.kind, createdAt: Date.parse(r.created_at),
   category: r.category, notes: r.notes ?? "", splitMode: r.split_mode, splitWeights: r.split_weights,
+  originalAmount: r.original_amount == null ? null : Number(r.original_amount), originalCurrency: r.original_currency,
+  conversionRate: r.conversion_rate == null ? null : Number(r.conversion_rate),
 });
 
 let alice, bob, anon, aliceTrip, people, hotel, taxi;
@@ -35,7 +37,7 @@ async function signUp() {
 }
 
 async function loadTrip(c, tripId) {
-  const trip = ok(await c.from("trips").select("id,name,owner_id").eq("id", tripId).single());
+  const trip = ok(await c.from("trips").select("id,name,owner_id,currency").eq("id", tripId).single());
   const ppl = ok(await c.from("people").select("id,name").eq("trip_id", tripId).order("created_at"));
   const exp = ok(await c.from("expenses").select("*").eq("trip_id", tripId).order("created_at"));
   return { trip, people: ppl, expenses: exp.map(toExpense) };
@@ -1216,4 +1218,58 @@ test("split modes: shares and percentages are stored with their amounts and chec
   const rows = ok(await c.from("expenses").select("split_mode,split_weights").eq("trip_id", copy));
   assert.deepEqual(rows.map((r) => r.split_mode).sort(), ["equal", "exact", "exact", "percent", "shares"]);
   assert.deepEqual(Object.values(rows.find((r) => r.split_mode === "shares").split_weights).sort(), [1, 1, 2]);
+});
+
+test("currency: trips have a currency; expenses paid in another one keep the original amount and rate", { skip }, async () => {
+  const c = await signUp();
+  const tripId = ok(await c.from("trips").insert({ name: "Paris", currency: "EUR" }).select("id,currency").single()).id;
+  assert.match(await errOf(c.from("trips").insert({ name: "Bad", currency: "eur" })), /check constraint|currency/);
+  const [a, b] = ok(await c.from("people").insert(["A", "B"].map((name) => ({ trip_id: tripId, name }))).select("id")).map((p) => p.id);
+  const base = { trip_id: tripId, description: "Museum", paid_by: a, expense_date: "2026-12-01", split_among: [a, b] };
+  const row = ok(await c.from("expenses").insert({ ...base, amount: 92.5, original_amount: 100, original_currency: "usd", conversion_rate: 0.925 }).select("*").single());
+  assert.deepEqual([Number(row.original_amount), row.original_currency, Number(row.conversion_rate)], [100, "USD", 0.925]);
+
+  const bad = (over) => errOf(c.from("expenses").insert({ ...base, amount: 92.5, original_amount: 100, original_currency: "USD", conversion_rate: 0.925, ...over }));
+  assert.match(await bad({ amount: 95 }), /rate/i);
+  assert.match(await bad({ conversion_rate: null }), /original/i);
+  assert.match(await bad({ original_currency: "EUR", amount: 100, conversion_rate: 1 }), /currency/i);
+  // Exact amounts typed in the original currency are kept as weights and must add up to it.
+  const exact = { shares: { [a]: 69.38, [b]: 23.12 }, split_mode: "exact" };
+  ok(await c.from("expenses").insert({ ...base, amount: 92.5, original_amount: 100, original_currency: "USD", conversion_rate: 0.925, ...exact, split_weights: { [a]: 75, [b]: 25 } }).select("id").single());
+  assert.match(await bad({ ...exact, split_weights: { [a]: 70, [b]: 25 } }), /Invalid split weights/);
+
+  // The currency can't change once there are expenses.
+  assert.match(await errOf(c.from("trips").update({ currency: "INR" }).eq("id", tripId)), /before any expenses/);
+  const empty = ok(await c.from("trips").insert({ name: "Empty" }).select("id,currency").single());
+  assert.equal(empty.currency, "INR");
+  ok(await c.from("trips").update({ currency: "GBP" }).eq("id", empty.id));
+  const act = ok(await c.from("trip_activity").select("details").eq("trip_id", empty.id).eq("action", "trip.currency_changed"));
+  assert.equal(act.length, 1);
+
+  // Share links: the view includes the currency; p_extra carries the original amount.
+  const token = ok(await c.from("share_links").insert({ trip_id: tripId, permission: "editable" }).select("token").single()).token;
+  const view = ok(await anon.rpc("trip_by_token", { p_token: token }));
+  assert.equal(view.trip.currency, "EUR");
+  const args = { p_token: token, p_description: "Taxi", p_amount: 46.25, p_paid_by: b, p_date: "2026-12-02", p_split_among: [a, b], p_shares: null };
+  const viaLink = ok(await anon.rpc("trip_add_expense", { ...args, p_extra: { original_amount: 50, original_currency: "USD", conversion_rate: 0.925 } }));
+  assert.equal(viaLink.original_currency, "USD");
+  const upd = { ...args, p_id: viaLink.id };
+  delete upd.p_description;
+  upd.p_description = "Taxi ride";
+  // An older link client (no p_extra) keeps the original when the amount is unchanged, and drops it when it changes.
+  assert.equal(ok(await anon.rpc("trip_update_expense", upd)).original_currency, "USD");
+  assert.equal(ok(await anon.rpc("trip_update_expense", { ...upd, p_amount: 40 })).original_currency, null);
+
+  // A payment is always in the trip's currency.
+  assert.match(await bad({ kind: "settlement", split_among: [b] }), /payment|settlement|original/i);
+
+  // Trip files keep the currency and original amounts.
+  const file = buildTripExport(await loadTrip(c, tripId));
+  assert.equal(file.trip.currency, "EUR");
+  assert.equal(parseTripFile(JSON.stringify(file)).preview.currency, "EUR");
+  const copy = ok(await c.rpc("import_trip", { p_data: file }));
+  assert.equal(ok(await c.from("trips").select("currency").eq("id", copy).single()).currency, "EUR");
+  const rows = ok(await c.from("expenses").select("original_amount,original_currency,split_weights").eq("trip_id", copy).not("original_currency", "is", null));
+  assert.equal(rows.length, 2);
+  assert.ok(rows.some((r) => r.split_weights && Number(Object.values(r.split_weights).sort()[0]) === 25));
 });
