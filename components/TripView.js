@@ -63,18 +63,20 @@ function TripSkeleton() {
   );
 }
 
-function RenameModal({ name, onSave, onClose }) {
+function DetailsModal({ name, description, onSave, onClose }) {
   const [value, setValue] = useState(name);
+  const [desc, setDesc] = useState(description || "");
   const [error, setError] = useState("");
   const [busy, setBusy] = useState(false);
   async function submit(ev) {
     ev.preventDefault();
     const n = value.trim();
+    const d = desc.trim();
     if (!n) return setError("Enter a trip name.");
-    if (n === name) return onClose();
+    if (n === name && d === (description || "")) return onClose();
     setBusy(true);
     try {
-      await onSave(n.slice(0, 60));
+      await onSave({ name: n.slice(0, 60), description: d.slice(0, 500) });
       onClose();
     } catch (e) {
       setError(e.message);
@@ -82,12 +84,17 @@ function RenameModal({ name, onSave, onClose }) {
     }
   }
   return (
-    <Modal size="sm" title="Rename trip" onClose={onClose}>
+    <Modal size="sm" title="Edit trip details" onClose={onClose}>
       <form onSubmit={submit} noValidate>
         <label className="field">
           <span>Trip name</span>
           <input data-autofocus maxLength={60} value={value} aria-invalid={Boolean(error)} onChange={(e) => { setValue(e.target.value); setError(""); }} />
           {error && <span className="field-error"><Icon name="alert" size={12} />{error}</span>}
+        </label>
+        <label className="field">
+          <span>Description <span className="muted">(optional)</span></span>
+          <textarea rows={3} maxLength={500} placeholder="Where, when, anything worth remembering" value={desc} onChange={(e) => setDesc(e.target.value)} />
+          <span className="field-hint">{desc.trim().length}/500</span>
         </label>
         <div className="modal-foot">
           <button type="button" className="btn btn-secondary" onClick={onClose}>Cancel</button>
@@ -266,7 +273,7 @@ export default function TripView({ api, onDeleted, initialNotice = null, onLoade
   // relock: undoing an Unmark that reopened a manually locked trip locks it again.
   async function markPaid(s, { relock = false } = {}) {
     const res = await api.markPaid(s.from, s.to, s.amt / 100);
-    setData((d) => ({ ...d, trip: res.trip, expenses: [...d.expenses, res.expense] }));
+    setData((d) => ({ ...d, trip: { ...d.trip, ...res.trip }, expenses: [...d.expenses, res.expense] }));
     let trip = res.trip;
     if (trip.is_locked) closeForms();
     else if (relock) {
@@ -284,7 +291,7 @@ export default function TripView({ api, onDeleted, initialNotice = null, onLoade
   // Admin only. Removes a recorded payment; a locked trip is reopened since it's no longer settled.
   async function unmarkPaid(e) {
     const res = await api.unmarkPaid(e.id);
-    setData((d) => ({ ...d, trip: res.trip, expenses: d.expenses.filter((x) => x.id !== e.id) }));
+    setData((d) => ({ ...d, trip: { ...d.trip, ...res.trip }, expenses: d.expenses.filter((x) => x.id !== e.id) }));
     const text = `Payment from ${partyName(e.paidBy)} to ${partyName(e.splitAmong[0])} unmarked${res.reopened ? ". The trip is open again." : "."}`;
     const s = { from: e.paidBy, to: e.splitAmong[0], amt: Math.round(e.amount * 100) };
     undoable(text, async () => {
@@ -417,12 +424,15 @@ export default function TripView({ api, onDeleted, initialNotice = null, onLoade
     })),
     markPaid: (s) => toastErrors(() => write(() => markPaid(s))),
     unmarkPaid: (e) => toastErrors(() => write(() => unmarkPaid(e))),
-    rename: (name) => write(async () => {
-      const prev = trip.name;
-      patch({ trip: await api.updateTrip({ name }) });
-      undoable("Trip renamed.", async () => {
-        patch({ trip: await api.updateTrip({ name: prev }) });
-        toast(`Name changed back to “${prev}”.`);
+    editDetails: ({ name, description }) => write(async () => {
+      const prev = { name: trip.name, description: trip.description || null };
+      const next = {};
+      if (name !== prev.name) next.name = name;
+      if ((description || null) !== prev.description) next.description = description || null;
+      patch({ trip: await api.updateTrip(next) });
+      undoable(next.name ? "Trip details saved." : "Description saved.", async () => {
+        patch({ trip: await api.updateTrip(prev) });
+        toast("Trip details changed back.");
       });
     }),
   };
@@ -494,7 +504,7 @@ export default function TripView({ api, onDeleted, initialNotice = null, onLoade
   // Report uses the latest saved data, like export does.
   async function reportData() {
     const fresh = await fetchLatest();
-    return { id: fresh.trip.id, name: fresh.trip.name, isLocked: Boolean(fresh.trip.is_locked), people: fresh.people, expenses: fresh.expenses };
+    return { id: fresh.trip.id, name: fresh.trip.name, description: fresh.trip.description || "", isLocked: Boolean(fresh.trip.is_locked), people: fresh.people, expenses: fresh.expenses };
   }
 
   // Moves the trip to the trash (recoverable for 30 days from My Trips), so a plain confirm is enough.
@@ -570,6 +580,7 @@ export default function TripView({ api, onDeleted, initialNotice = null, onLoade
             <span><Icon name="receipt" size={14} /> {spend.length} expense{spend.length === 1 ? "" : "s"}</span>
             <span><Icon name="wallet" size={14} /> {money(allTotal)} total</span>
           </div>
+          {trip.description && <p className="trip-desc">{trip.description}</p>}
         </div>
         <div className="page-actions">
           <button className="btn btn-secondary btn-icon" onClick={load} disabled={refreshing} aria-label="Refresh" title="Refresh">
@@ -585,7 +596,7 @@ export default function TripView({ api, onDeleted, initialNotice = null, onLoade
             )}>
               {(close) => (
                 <>
-                  {!locked && <button role="menuitem" className="menu-item" onClick={() => { close(); setRenaming(true); }}><Icon name="edit" /> Rename trip</button>}
+                  {!locked && <button role="menuitem" className="menu-item" onClick={() => { close(); setRenaming(true); }}><Icon name="edit" /> Edit trip details</button>}
                   <button role="menuitem" className="menu-item" onClick={() => { close(); toggleLock(); }}>
                     <Icon name={locked ? "unlock" : "lock"} /> {locked ? "Unlock trip" : "Lock trip"}
                   </button>
@@ -761,8 +772,8 @@ export default function TripView({ api, onDeleted, initialNotice = null, onLoade
               <section className="card">
                 <div className="card-header"><div><h2>Trip settings</h2><p>Manage this trip&apos;s details and access.</p></div></div>
                 <div className="settings-row">
-                  <div className="settings-text"><strong>Trip name</strong><p>{trip.name}</p></div>
-                  <button className="btn btn-secondary" onClick={() => setRenaming(true)} disabled={locked}><Icon name="edit" size={16} /> Rename</button>
+                  <div className="settings-text"><strong>{trip.name}</strong><p className="pre-line">{trip.description || "No description."}</p></div>
+                  <button className="btn btn-secondary" onClick={() => setRenaming(true)} disabled={locked}><Icon name="edit" size={16} /> Edit details</button>
                 </div>
                 <div className="settings-row">
                   <div className="settings-text">
@@ -807,7 +818,7 @@ export default function TripView({ api, onDeleted, initialNotice = null, onLoade
           />
         </Modal>
       )}
-      {renaming && !locked && <RenameModal name={trip.name} onSave={actions.rename} onClose={() => setRenaming(false)} />}
+      {renaming && !locked && <DetailsModal name={trip.name} description={trip.description} onSave={actions.editDetails} onClose={() => setRenaming(false)} />}
     </div>
   );
 }

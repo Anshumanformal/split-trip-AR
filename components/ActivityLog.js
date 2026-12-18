@@ -71,6 +71,13 @@ function describe(row) {
       };
     case "trip.renamed":
       return { icon: "edit", text: <>{w} renamed the trip from <Q>{d.from}</Q> to <Q>{d.to}</Q>.</> };
+    case "trip.description_changed":
+      return {
+        icon: "edit",
+        text: d.to
+          ? <>{w} {d.from ? "changed" : "added"} the trip description: <Q>{d.to}</Q>.</>
+          : <>{w} removed the trip description.</>,
+      };
     case "trip.locked":
       return d.auto
         ? { icon: "lock", text: <>The trip was locked automatically because everyone is settled.</> }

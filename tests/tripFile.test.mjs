@@ -53,7 +53,7 @@ test("parses a valid export and builds the preview", () => {
   const { data, preview } = roundTrip(buildTripExport(sampleTrip()));
   assert.equal(data.expenses.length, 2);
   assert.deepEqual(preview, {
-    name: "Goa Trip", people: ["Anshuman", "Bob", "Chitra"], expenseCount: 2, categorised: 0, total: 400,
+    name: "Goa Trip", description: "", people: ["Anshuman", "Bob", "Chitra"], expenseCount: 2, categorised: 0, total: 400,
     families: [
       { name: "Anshuman", people: ["Anshuman"], isFamily: false },
       { name: "Bob", people: ["Bob"], isFamily: false },
@@ -61,6 +61,15 @@ test("parses a valid export and builds the preview", () => {
     ],
     from: "2026-12-09", to: "2026-12-10", exportedAt: data.exportedAt,
   });
+});
+
+test("trip description is optional, round-trips and is length-checked", () => {
+  const f = buildTripExport({ ...sampleTrip(), trip: { ...sampleTrip().trip, description: "  Beach week \n with friends " } });
+  assert.equal(f.trip.description, "Beach week \n with friends");
+  assert.equal(roundTrip(f).preview.description, "Beach week \n with friends");
+  assert.equal("description" in buildTripExport(sampleTrip()).trip, false);
+  assert.throws(() => roundTrip({ ...f, trip: { ...f.trip, description: "x".repeat(501) } }), /description/);
+  assert.throws(() => roundTrip({ ...f, trip: { ...f.trip, description: 5 } }), /description/);
 });
 
 test("rejects invalid JSON and non-trip files", () => {

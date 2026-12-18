@@ -11,6 +11,7 @@ export default function TripCard({ trip: t }) {
         <div style={{ minWidth: 0 }}>
           <div className="trip-card-title truncate">{t.name}</div>
           <div className="xs muted" style={{ marginTop: 2 }}><Icon name="calendar" size={12} /> {range}</div>
+          {t.description && <div className="xs muted trip-card-desc" title={t.description}>{t.description}</div>}
         </div>
         <TripStatus locked={t.isLocked} />
       </div>

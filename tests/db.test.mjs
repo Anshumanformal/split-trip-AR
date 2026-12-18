@@ -286,6 +286,7 @@ test("lock: a locked trip rejects every change, from the admin and from editable
   assert.match(await errOf(alice.from("people").insert({ trip_id: lf.tripId, name: "Late" })), LOCKED);
   assert.match(await errOf(alice.from("people").delete().eq("id", lf.p2)), LOCKED);
   assert.match(await errOf(alice.from("trips").update({ name: "Renamed" }).eq("id", lf.tripId)), LOCKED);
+  assert.match(await errOf(alice.from("trips").update({ description: "Changed" }).eq("id", lf.tripId)), LOCKED);
   assert.match(await errOf(alice.from("trips").delete().eq("id", lf.tripId)), LOCKED);
   // Editable link
   assert.match(await errOf(addViaLink(lf.editable.token, lf)), LOCKED);
@@ -1113,4 +1114,21 @@ test("my people: adding several people to a trip is all or none", { skip }, asyn
   assert.deepEqual(added.map((p) => [p.family, p.upi_id]), [["Iyer", "bala@ybl"], ["Iyer", null]]);
   ok(await carol.from("people").delete().eq("trip_id", tripId).in("id", added.map((p) => p.id)));
   assert.equal(ok(await carol.from("people").select("id").eq("trip_id", tripId)).length, 1);
+});
+
+test("description: trimmed, empty becomes null, capped, logged, shown on share links and imported", { skip }, async () => {
+  const c = await signUp();
+  const trip = ok(await c.from("trips").insert({ name: "Desc Trip", description: "  Ooty, 3 days  " }).select("id,description").single());
+  assert.equal(trip.description, "Ooty, 3 days");
+  assert.equal(ok(await c.from("trips").update({ description: "   " }).eq("id", trip.id).select("description").single()).description, null);
+  assert.match(await errOf(c.from("trips").update({ description: "x".repeat(501) }).eq("id", trip.id)), /500/);
+  ok(await c.from("trips").update({ description: "Back to Ooty" }).eq("id", trip.id).select("id"));
+  const acts = ok(await c.from("trip_activity").select("action,details").eq("trip_id", trip.id).eq("action", "trip.description_changed").order("created_at"));
+  assert.deepEqual(acts.map((a) => a.details.to), ["Ooty, 3 days", null, "Back to Ooty"].slice(1));
+  const link = ok(await c.from("share_links").insert({ trip_id: trip.id, permission: "readonly" }).select("token").single());
+  const view = ok(await anon.rpc("trip_by_token", { p_token: link.token }));
+  assert.equal(view.trip.description, "Back to Ooty");
+  const id = ok(await c.rpc("import_trip", { p_data: { format: "splittripar-trip", schemaVersion: 1, trip: { name: "Imp", description: " Hi " }, people: [], expenses: [] } }));
+  assert.equal(ok(await c.from("trips").select("description").eq("id", id).single()).description, "Hi");
+  assert.match(await errOf(c.rpc("import_trip", { p_data: { format: "splittripar-trip", schemaVersion: 1, trip: { name: "Imp", description: 7 }, people: [], expenses: [] } })), /description/);
 });

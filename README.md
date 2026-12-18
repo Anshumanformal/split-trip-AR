@@ -12,6 +12,7 @@ A simple Next.js app for splitting trip expenses.
 - **Categories** (optional): Food & drinks, Stay, Transport & fuel, Activities, Shopping, Groceries or Other. The trip Dashboard shows *Spending by category*, the Expenses tab can filter by category, and reports include a category breakdown when any expense has one. Payments never have a category.
 - See per person: **paid, share, and net (gets back / owes)** — for all time, **today**, or any date — plus suggested **settle-up** payments.
 - Owner can **edit expenses** (amount, description, date, payer, split), rename/delete trips and delete expenses/people.
+- **Trip description** (optional, up to 500 characters): set it when creating a trip or under *Settings → Edit details*. It shows under the trip name, on the trip card, on share links and in the trip's PDF report, and is included in exported trip files. Locked trips can't change it.
 - **Mark as paid** (owner): each suggested settle-up payment has a **Mark as paid** button. It records the payback (shown as a *Settlement* in the expense list, not counted as spending) and recalculates balances. When the last balance is paid, the trip **locks automatically** (in the same database transaction). Clicked by mistake? Use **Undo** in the toast, or **Unmark** (under *Settle up* → *Marked as paid*, or on the settlement row). Unmarking removes the payment and reopens the trip if it had auto-locked, in one transaction.
 - **Pay with UPI** (anyone who can see the trip): each suggested settle-up payment has a **Pay** button. It shows the receiver's UPI ID and the amount (with copy buttons) and opens a UPI app pre-filled with both: on Android the phone's UPI app picker, on iPhone buttons for Google Pay, PhonePe, Paytm or another UPI app, and on a computer a QR code to scan with any UPI app. The app never handles money and can't see whether the payment went through, so afterwards it asks *Did the payment go through?*; the owner can mark it as paid right there. UPI IDs are optional, per person (a family receives on the first member with one), and visible to anyone who can view the trip, including share links. The owner adds, changes or removes them under **Participants** (or saves one while paying); Editable links can only add a missing one. UPI IDs aren't included in exported trip files.
 - **Mistake-proof clicks:** most actions show an **Undo** button in the toast for 10 seconds (hover to keep it open): add/edit/delete expense, add/remove person, rename, lock/unlock, mark/unmark paid, and create/change/revoke share links (a revoked link can be restored within 5 minutes). The browser **Back** button closes the open dialog instead of leaving the page. Closing an expense form with unsaved changes asks *Discard changes?*. Buttons ignore double-clicks.
@@ -87,11 +88,13 @@ npm run test:db   # CI_DB_PORT_OFFSET=1000 avoids clashing with another local Su
 
 ## Trip file format (schemaVersion 1)
 
-`{ format: "splittripar-trip", schemaVersion: 1, exportedAt, app, trip: { name }, people: [{ key, name, family? }], expenses: [{ description, amount, date, paidBy, category?, split: { type: "equal", among: [keys] } | { type: "exact", shares: { key: amount } }, addedVia, kind?, createdAt }] }`
+`{ format: "splittripar-trip", schemaVersion: 1, exportedAt, app, trip: { name, description? }, people: [{ key, name, family? }], expenses: [{ description, amount, date, paidBy, category?, split: { type: "equal", among: [keys] } | { type: "exact", shares: { key: amount } }, addedVia, kind?, createdAt }] }`
 
 `category` (optional) is one of `food`, `stay`, `transport`, `activities`, `shopping`, `groceries`, `other`.
 
 `kind: "settlement"` (optional) marks a recorded payback from `paidBy` to the single person in `among`.
+
+`trip.description` (optional, up to 500 characters) is left out when the trip has none.
 
 `family` (optional, up to 40 characters) is the person's family name; it's left out for people without one. Files without it (older exports) still import.
 

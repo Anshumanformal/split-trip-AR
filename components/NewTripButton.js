@@ -10,6 +10,7 @@ export default function NewTripButton({ className = "btn btn-primary", label = "
   const router = useRouter();
   const [open, setOpen] = useState(false);
   const [name, setName] = useState("");
+  const [description, setDescription] = useState("");
   const [error, setError] = useState("");
   const [busy, setBusy] = useState(false);
 
@@ -20,7 +21,7 @@ export default function NewTripButton({ className = "btn btn-primary", label = "
     setBusy(true);
     setError("");
     try {
-      const trip = await createTrip(n);
+      const trip = await createTrip(n, description);
       router.push(`/trip/?id=${trip.id}`);
     } catch (e) {
       setError(e.message);
@@ -38,6 +39,10 @@ export default function NewTripButton({ className = "btn btn-primary", label = "
               <span>Trip name</span>
               <input data-autofocus placeholder="New trip name, e.g. Goa 2026" maxLength={60} value={name} aria-invalid={Boolean(error)} onChange={(e) => { setName(e.target.value); setError(""); }} />
               {error && <span className="field-error"><Icon name="alert" size={12} />{error}</span>}
+            </label>
+            <label className="field">
+              <span>Description <span className="muted">(optional)</span></span>
+              <textarea rows={2} maxLength={500} placeholder="Where, when, anything worth remembering" value={description} onChange={(e) => setDescription(e.target.value)} />
             </label>
             <div className="modal-foot">
               <button type="button" className="btn btn-secondary" onClick={() => setOpen(false)} disabled={busy}>Cancel</button>
