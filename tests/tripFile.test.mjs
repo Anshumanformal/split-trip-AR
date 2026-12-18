@@ -72,6 +72,18 @@ test("trip description is optional, round-trips and is length-checked", () => {
   assert.throws(() => roundTrip({ ...f, trip: { ...f.trip, description: 5 } }), /description/);
 });
 
+test("expense notes are optional, trimmed on export and length-checked on import", () => {
+  const t = sampleTrip();
+  t.expenses[0] = { ...t.expenses[0], notes: "  Bill #42  " };
+  const f = buildTripExport(t);
+  assert.equal(f.expenses.find((e) => e.description === "Taxi").notes, "Bill #42");
+  assert.equal(f.expenses.filter((e) => "notes" in e).length, 1);
+  roundTrip(f);
+  const bad = (notes) => ({ ...f, expenses: f.expenses.map((e) => ({ ...e, notes })) });
+  assert.throws(() => roundTrip(bad("x".repeat(501))), /notes/);
+  assert.throws(() => roundTrip(bad(["x"])), /notes/);
+});
+
 test("rejects invalid JSON and non-trip files", () => {
   assert.throws(() => parseTripFile("{not json"), /isn't valid JSON/);
   assert.throws(() => parseTripFile("[]"), /isn't a SplitTripAR trip file/);

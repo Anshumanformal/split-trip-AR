@@ -20,6 +20,7 @@ const ok = ({ data, error }) => {
 const toExpense = (r) => ({
   id: r.id, description: r.description, amount: Number(r.amount), paidBy: r.paid_by, date: r.expense_date,
   splitAmong: r.split_among, shares: r.shares, addedVia: r.added_via, kind: r.kind, createdAt: Date.parse(r.created_at),
+  category: r.category, notes: r.notes ?? "",
 });
 
 let alice, bob, anon, aliceTrip, people, hotel, taxi;
@@ -1131,4 +1132,39 @@ test("description: trimmed, empty becomes null, capped, logged, shown on share l
   const id = ok(await c.rpc("import_trip", { p_data: { format: "splittripar-trip", schemaVersion: 1, trip: { name: "Imp", description: " Hi " }, people: [], expenses: [] } }));
   assert.equal(ok(await c.from("trips").select("description").eq("id", id).single()).description, "Hi");
   assert.match(await errOf(c.rpc("import_trip", { p_data: { format: "splittripar-trip", schemaVersion: 1, trip: { name: "Imp", description: 7 }, people: [], expenses: [] } })), /description/);
+});
+
+test("notes: owner and editable links set, change and clear notes; logged, exported and imported", { skip }, async () => {
+  const c = await signUp();
+  const tripId = ok(await c.from("trips").insert({ name: "Notes Trip" }).select("id").single()).id;
+  const [p1, p2] = ok(await c.from("people").insert(["A", "B"].map((name) => ({ trip_id: tripId, name }))).select("id"));
+  const base = { trip_id: tripId, description: "Hotel", amount: 10, paid_by: p1.id, expense_date: "2026-12-01", split_among: [p1.id, p2.id] };
+  const e = ok(await c.from("expenses").insert({ ...base, notes: "  Room 204 \n2 nights  " }).select("*").single());
+  assert.equal(e.notes, "Room 204 \n2 nights");
+  assert.equal(ok(await c.from("expenses").insert({ ...base, notes: "  " }).select("notes").single()).notes, null);
+  assert.match(await errOf(c.from("expenses").insert({ ...base, notes: "x".repeat(501) })), /500/);
+
+  const link = ok(await c.from("share_links").insert({ trip_id: tripId, permission: "editable" }).select("token").single()).token;
+  const args = { p_token: link, p_description: "Cab", p_amount: 5, p_paid_by: p2.id, p_date: "2026-12-02", p_split_among: [p1.id], p_shares: null };
+  const viaLink = ok(await anon.rpc("trip_add_expense", { ...args, p_extra: { notes: "Airport" } }));
+  assert.equal(viaLink.notes, "Airport");
+  // Older clients don't send p_extra: adding works, editing keeps the notes.
+  assert.equal(ok(await anon.rpc("trip_add_expense", args)).notes, null);
+  const upd = { p_token: link, p_id: viaLink.id, p_description: "Cab 2", p_amount: 5, p_paid_by: p2.id, p_date: "2026-12-02", p_split_among: [p1.id], p_shares: null };
+  assert.equal(ok(await anon.rpc("trip_update_expense", upd)).notes, "Airport");
+  assert.equal(ok(await anon.rpc("trip_update_expense", { ...upd, p_extra: { notes: "Return" } })).notes, "Return");
+  assert.equal(ok(await anon.rpc("trip_update_expense", { ...upd, p_extra: {} })).notes, null);
+  assert.match(await errOf(anon.rpc("trip_update_expense", { ...upd, p_extra: { notes: 5 } })), /text/);
+  const view = ok(await anon.rpc("trip_by_token", { p_token: link }));
+  assert.equal(view.expenses.find((x) => x.id === e.id).notes, "Room 204 \n2 nights");
+
+  ok(await c.from("expenses").update({ notes: "Room 205" }).eq("id", e.id).select("id"));
+  const edit = ok(await c.from("trip_activity").select("details").eq("trip_id", tripId).eq("action", "expense.edited").order("created_at", { ascending: false }).limit(1).single());
+  assert.deepEqual(edit.details.changes.notes, ["Room 204 \n2 nights", "Room 205"]);
+
+  const file = buildTripExport(await loadTrip(c, tripId));
+  assert.equal(file.expenses.find((x) => x.description === "Hotel" && x.notes)?.notes, "Room 205");
+  const copy = ok(await c.rpc("import_trip", { p_data: file }));
+  const notes = ok(await c.from("expenses").select("notes").eq("trip_id", copy)).map((x) => x.notes).filter(Boolean).sort();
+  assert.deepEqual(notes, ["Room 205"]);
 });

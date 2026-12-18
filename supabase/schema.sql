@@ -106,6 +106,9 @@ alter table public.expenses add column if not exists kind text not null default 
 -- Optional category (null = uncategorised). Payments never have one. Must match lib/categories.js.
 alter table public.expenses add column if not exists category text
   check (category in ('food', 'stay', 'transport', 'activities', 'shopping', 'groceries', 'other'));
+-- Optional free-text note (trimmed; empty means none).
+alter table public.expenses add column if not exists notes text
+  check (notes is null or char_length(notes) between 1 and 500);
 create index if not exists expenses_trip_idx on public.expenses (trip_id, expense_date);
 -- Earlier versions deleted a person's expenses along with them. Now a person who is used in
 -- an expense can't be deleted (see people_used_guard); the payer reference is only checked
@@ -129,6 +132,10 @@ declare
 begin
   if tg_op = 'UPDATE' then
     new.kind := old.kind; -- an expense can't become a payment or vice versa
+  end if;
+  new.notes := nullif(btrim(new.notes), '');
+  if char_length(new.notes) > 500 then
+    raise exception 'Notes must be at most 500 characters';
   end if;
   if not exists (select 1 from people where id = new.paid_by and trip_id = new.trip_id) then
     raise exception 'The payer is not part of this trip';
@@ -624,6 +631,9 @@ begin
   if new.category is distinct from old.category then
     v_changes := v_changes || jsonb_build_object('category', jsonb_build_array(old.category, new.category));
   end if;
+  if new.notes is distinct from old.notes then
+    v_changes := v_changes || jsonb_build_object('notes', jsonb_build_array(old.notes, new.notes));
+  end if;
   if v_changes <> '{}' then
     perform log_activity(new.trip_id, 'expense.edited', jsonb_build_object('description', new.description, 'changes', v_changes));
   end if;
@@ -866,7 +876,7 @@ begin
                             'id', e.id, 'description', e.description, 'amount', e.amount,
                             'paid_by', e.paid_by, 'expense_date', e.expense_date,
                             'split_among', e.split_among, 'shares', e.shares,
-                            'added_via', e.added_via, 'kind', e.kind, 'category', e.category,
+                            'added_via', e.added_via, 'kind', e.kind, 'category', e.category, 'notes', e.notes,
                             'created_at', e.created_at) order by e.created_at)
                           from expenses e where e.trip_id = v_id), '[]'::json));
 end;
@@ -910,36 +920,61 @@ begin
 end;
 $$;
 
+-- p_extra (optional, newer clients) carries the optional expense fields as a JSON object:
+-- { notes }. Older clients that don't send it still work: a new expense gets no notes, and an
+-- edit leaves the notes as they were.
+create or replace function public.link_expense_extra(p_extra jsonb)
+returns jsonb language plpgsql immutable set search_path = public, pg_temp as $$
+begin
+  if p_extra is null then
+    return null;
+  end if;
+  if jsonb_typeof(p_extra) <> 'object' then
+    raise exception 'Invalid expense details';
+  end if;
+  if p_extra ? 'notes' and jsonb_typeof(p_extra->'notes') not in ('string', 'null') then
+    raise exception 'Notes must be text';
+  end if;
+  return p_extra;
+end;
+$$;
+revoke all on function public.link_expense_extra(jsonb) from public, anon, authenticated;
+
 -- The 2000 expenses limit is enforced by trip_size_guard.
 drop function if exists public.trip_add_expense(text, text, numeric, uuid, date, uuid[], jsonb);
+drop function if exists public.trip_add_expense(text, text, numeric, uuid, date, uuid[], jsonb, text);
 create or replace function public.trip_add_expense(
   p_token text, p_description text, p_amount numeric, p_paid_by uuid,
-  p_date date, p_split_among uuid[], p_shares jsonb, p_category text default null)
+  p_date date, p_split_among uuid[], p_shares jsonb, p_category text default null, p_extra jsonb default null)
 returns json language plpgsql security definer set search_path = public, pg_temp as $$
 declare
   v_id uuid := link_trip(p_token, true);
+  v_x jsonb := link_expense_extra(p_extra);
   r expenses;
 begin
-  insert into expenses (trip_id, description, amount, paid_by, expense_date, split_among, shares, added_via, category)
-  values (v_id, trim(p_description), p_amount, p_paid_by, p_date, p_split_among, p_shares, 'link', p_category)
+  insert into expenses (trip_id, description, amount, paid_by, expense_date, split_among, shares, added_via, category, notes)
+  values (v_id, trim(p_description), p_amount, p_paid_by, p_date, p_split_among, p_shares, 'link', p_category, v_x->>'notes')
   returning * into r;
   return to_json(r);
 end;
 $$;
 
 -- Editable links can edit any expense of their trip (not delete). Keeps id, trip and added_via.
--- p_category is set exactly as given (null clears it).
+-- p_category is set exactly as given (null clears it); so are the fields in p_extra when it's sent.
 drop function if exists public.trip_update_expense(text, uuid, text, numeric, uuid, date, uuid[], jsonb);
+drop function if exists public.trip_update_expense(text, uuid, text, numeric, uuid, date, uuid[], jsonb, text);
 create or replace function public.trip_update_expense(
   p_token text, p_id uuid, p_description text, p_amount numeric, p_paid_by uuid,
-  p_date date, p_split_among uuid[], p_shares jsonb, p_category text default null)
+  p_date date, p_split_among uuid[], p_shares jsonb, p_category text default null, p_extra jsonb default null)
 returns json language plpgsql security definer set search_path = public, pg_temp as $$
 declare
   v_id uuid := link_trip(p_token, true);
+  v_x jsonb := link_expense_extra(p_extra);
   r expenses;
 begin
   update expenses set description = trim(p_description), amount = p_amount, paid_by = p_paid_by,
-    expense_date = p_date, split_among = p_split_among, shares = p_shares, category = p_category
+    expense_date = p_date, split_among = p_split_among, shares = p_shares, category = p_category,
+    notes = case when v_x is null then notes else v_x->>'notes' end
   where id = p_id and trip_id = v_id and kind = 'expense'
   returning * into r;
   if r.id is null then
@@ -951,12 +986,12 @@ $$;
 
 revoke all on function public.link_trip(text, boolean) from public, anon, authenticated;
 revoke all on function public.trip_by_token(text), public.trip_add_person(text, text, text),
-  public.trip_add_expense(text, text, numeric, uuid, date, uuid[], jsonb, text),
-  public.trip_update_expense(text, uuid, text, numeric, uuid, date, uuid[], jsonb, text),
+  public.trip_add_expense(text, text, numeric, uuid, date, uuid[], jsonb, text, jsonb),
+  public.trip_update_expense(text, uuid, text, numeric, uuid, date, uuid[], jsonb, text, jsonb),
   public.trip_set_upi(text, uuid, text) from public;
 grant execute on function public.trip_by_token(text), public.trip_add_person(text, text, text),
-  public.trip_add_expense(text, text, numeric, uuid, date, uuid[], jsonb, text),
-  public.trip_update_expense(text, uuid, text, numeric, uuid, date, uuid[], jsonb, text),
+  public.trip_add_expense(text, text, numeric, uuid, date, uuid[], jsonb, text, jsonb),
+  public.trip_update_expense(text, uuid, text, numeric, uuid, date, uuid[], jsonb, text, jsonb),
   public.trip_set_upi(text, uuid, text) to anon, authenticated;
 
 -- ======================= Settling up (admin only) =======================
@@ -1214,6 +1249,9 @@ begin
          or (e->>'category') not in ('food', 'stay', 'transport', 'activities', 'shopping', 'groceries', 'other')) then
         raise exception 'invalid category';
       end if;
+      if e ? 'notes' and (jsonb_typeof(e->'notes') not in ('string', 'null') or char_length(btrim(e->>'notes')) > 500) then
+        raise exception 'notes must be text of at most 500 characters';
+      end if;
 
       v_split := e->'split';
       v_shares := null;
@@ -1251,10 +1289,10 @@ begin
 
       -- validate_expense() trigger re-checks payer/split membership and that shares add up.
       -- Payments have no category; one in the file is ignored.
-      insert into expenses (trip_id, description, amount, paid_by, expense_date, split_among, shares, added_via, kind, created_at, category)
+      insert into expenses (trip_id, description, amount, paid_by, expense_date, split_among, shares, added_via, kind, created_at, category, notes)
       values (v_trip, trim(e->>'description'), (e->>'amount')::numeric, (v_map->>(e->>'paidBy'))::uuid,
               v_date, v_among, v_shares, coalesce(e->>'addedVia', 'owner'), coalesce(e->>'kind', 'expense'), v_created,
-              case when coalesce(e->>'kind', 'expense') = 'expense' then e->>'category' end);
+              case when coalesce(e->>'kind', 'expense') = 'expense' then e->>'category' end, e->>'notes');
     exception when others then
       raise exception 'Expense #%: %', i, sqlerrm;
     end;

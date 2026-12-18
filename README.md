@@ -9,6 +9,7 @@ A simple Next.js app for splitting trip expenses.
 - **Families:** people can be grouped into families (e.g. Sharma ×2, Iyer ×3). Expenses are still split per head (everyone counts as 1), but balances and settle-up are shown **by family**; someone without a family is a family of 1, shown by their own name. The family field is a select-or-create picker: typing "Anshu" offers the existing "Anshu family", look-alike names and typos ("Ansu") must be picked from the list or explicitly created as a new family, and names match ignoring case, spaces and a trailing "family" ("Anshu" = "Anshu family"). After updating, re-run `supabase/schema.sql` so the database groups families the same way.
 - **My people:** each signed-in user has one private list of people for all their trips (sidebar → *My people*). In a trip's Participants tab, **Add from My people** lets the owner tick people (or a whole family) and add them in one go, with their family and UPI ID; people already on the trip are shown but can't be ticked, and one Undo removes the whole batch. Anyone the owner adds to their own trips is saved to My people automatically (a newer family or UPI ID replaces the saved one; an imported trip only fills in missing details), and people from existing trips are copied in once when `schema.sql` is re-run. People added through share links aren't saved. Up to 500 people; share links never see this list. Editing or removing someone in My people doesn't change any trip.
 - Expenses can be split **equally** (among selected people) or by **exact amounts**.
+- **Notes** (optional, up to 500 characters) on any expense: shown under it in the list, searchable, editable by the owner and Editable links, logged in Activity and included in exported trip files.
 - **Categories** (optional): Food & drinks, Stay, Transport & fuel, Activities, Shopping, Groceries or Other. The trip Dashboard shows *Spending by category*, the Expenses tab can filter by category, and reports include a category breakdown when any expense has one. Payments never have a category.
 - See per person: **paid, share, and net (gets back / owes)** — for all time, **today**, or any date — plus suggested **settle-up** payments.
 - Owner can **edit expenses** (amount, description, date, payer, split), rename/delete trips and delete expenses/people.
@@ -88,7 +89,7 @@ npm run test:db   # CI_DB_PORT_OFFSET=1000 avoids clashing with another local Su
 
 ## Trip file format (schemaVersion 1)
 
-`{ format: "splittripar-trip", schemaVersion: 1, exportedAt, app, trip: { name, description? }, people: [{ key, name, family? }], expenses: [{ description, amount, date, paidBy, category?, split: { type: "equal", among: [keys] } | { type: "exact", shares: { key: amount } }, addedVia, kind?, createdAt }] }`
+`{ format: "splittripar-trip", schemaVersion: 1, exportedAt, app, trip: { name, description? }, people: [{ key, name, family? }], expenses: [{ description, amount, date, paidBy, category?, split: { type: "equal", among: [keys] } | { type: "exact", shares: { key: amount } }, notes?, addedVia, kind?, createdAt }] }`
 
 `category` (optional) is one of `food`, `stay`, `transport`, `activities`, `shopping`, `groceries`, `other`.
 

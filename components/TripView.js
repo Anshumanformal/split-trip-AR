@@ -551,7 +551,7 @@ export default function TripView({ api, onDeleted, initialNotice = null, onLoade
   const name = (id) => people.find((p) => p.id === id)?.name ?? "";
   const famName = (id) => (fam.groupOf(id)?.isFamily ? fam.labelOf(id) : "");
   const byCat = catFilter ? filtered.filter((e) => matchesCategory(e, catFilter)) : filtered;
-  const visible = q ? byCat.filter((e) => e.description.toLowerCase().includes(q) || name(e.paidBy).toLowerCase().includes(q) || famName(e.paidBy).toLowerCase().includes(q)) : byCat;
+  const visible = q ? byCat.filter((e) => e.description.toLowerCase().includes(q) || e.notes?.toLowerCase().includes(q) || name(e.paidBy).toLowerCase().includes(q) || famName(e.paidBy).toLowerCase().includes(q)) : byCat;
 
   const familyPaid = computeFamilyTotals(people, computeTotals(people, spend));
   const series = spendingSeries(spend, 10);
@@ -716,7 +716,7 @@ export default function TripView({ api, onDeleted, initialNotice = null, onLoade
               <div className="list-head">
                 <div className="input-group" style={{ flex: "1 1 220px", maxWidth: 360 }}>
                   <Icon name="search" size={16} />
-                  <input type="search" placeholder={fam.hasFamilies ? "Search expenses, payer or family…" : "Search expenses or payer…"} aria-label="Search expenses" value={query} onChange={(e) => setQuery(e.target.value)} />
+                  <input type="search" placeholder={fam.hasFamilies ? "Search expenses, notes, payer or family…" : "Search expenses, notes or payer…"} aria-label="Search expenses" value={query} onChange={(e) => setQuery(e.target.value)} />
                 </div>
                 <DateFilter value={filterDate} onChange={setFilterDate} />
                 <CategoryFilter expenses={filtered} value={catFilter} onChange={setCatFilter} />

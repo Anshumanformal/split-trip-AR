@@ -15,7 +15,7 @@ const CATEGORY = {
 const categoryName = (c) => (c ? CATEGORY[c] || c.charAt(0).toUpperCase() + c.slice(1) : "Uncategorised");
 const permissionName = (p) => (p === "editable" ? "Editable" : p === "readonly" ? "Readonly" : p || "unknown");
 
-const FIELD = { description: "Description", amount: "Amount", paid_by: "Paid by", expense_date: "Date", split: "Split", category: "Category" };
+const FIELD = { description: "Description", amount: "Amount", paid_by: "Paid by", expense_date: "Date", split: "Split", category: "Category", notes: "Notes" };
 const FIELD_ORDER = Object.keys(FIELD);
 
 function fieldValue(field, v) {

@@ -17,6 +17,7 @@ export default function ExpenseForm({ people, onSubmit, initial = null, onCancel
   const [paidBy, setPaidBy] = useState(initial?.paidBy ?? "");
   const [date, setDate] = useState(initial?.date ?? todayISO);
   const [category, setCategory] = useState(normCategory(initial?.category) ?? ""); // "" = no category
+  const [notes, setNotes] = useState(initial?.notes ?? "");
   const [mode, setMode] = useState(initial?.shares ? "exact" : "equal");
   // Add mode tracks who is left out (everyone, including people added later, is in by default).
   // Edit mode tracks who is in, so people added while the form is open aren't silently added to the split.
@@ -29,7 +30,7 @@ export default function ExpenseForm({ people, onSubmit, initial = null, onCancel
   const [busy, setBusy] = useState(false);
   const submitting = useRef(false); // blocks a double click before the button re-renders as disabled
 
-  const snapshot = JSON.stringify([description, amount, paidBy, date, category, mode, [...picked].sort(), shares]);
+  const snapshot = JSON.stringify([description, amount, paidBy, date, category, notes, mode, [...picked].sort(), shares]);
   const pristine = useRef(snapshot);
   const dirty = snapshot !== pristine.current;
   useEffect(() => { onDirtyChange?.(dirty); }, [dirty, onDirtyChange]);
@@ -103,11 +104,12 @@ export default function ExpenseForm({ people, onSubmit, initial = null, onCancel
     submitting.current = true;
     setBusy(true);
     try {
-      await onSubmit({ description: desc, amount: totalCents / 100, paidBy: payer, date, splitAmong, shares: shareMap, category: category || null });
+      await onSubmit({ description: desc, amount: totalCents / 100, paidBy: payer, date, splitAmong, shares: shareMap, category: category || null, notes: notes.trim() });
       if (!editing) {
         setDescription("");
         setAmount("");
         setCategory("");
+        setNotes("");
         setShares({});
       }
     } catch (e) {
@@ -157,6 +159,9 @@ export default function ExpenseForm({ people, onSubmit, initial = null, onCancel
               <option value="">No category</option>
               {CATEGORIES.map((c) => <option key={c.key} value={c.key}>{c.label}</option>)}
             </select>
+          </Field>
+          <Field label="Notes" hint="Optional" className="span-2">
+            <textarea rows={2} maxLength={500} placeholder="Anything to remember, e.g. bill number or what was included" value={notes} onChange={(e) => setNotes(e.target.value)} />
           </Field>
         </div>
       </div>

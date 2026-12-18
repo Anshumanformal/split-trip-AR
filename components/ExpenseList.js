@@ -108,6 +108,7 @@ export default function ExpenseList({ people, expenses, canEdit, canDelete, canU
                   ? `Split equally among everyone (${e.splitAmong.length})`
                   : `Split equally: ${e.splitAmong.map(name).join(", ")}`}
             </div>
+            {e.notes && <div className="expense-notes" title={e.notes}><Icon name="message" size={12} /> {e.notes}</div>}
           </div>
           <div className="expense-side">
             <span className="expense-amt">{money(e.amount)}</span>
