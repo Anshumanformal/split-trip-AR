@@ -109,6 +109,13 @@ alter table public.expenses add column if not exists category text
 -- Optional free-text note (trimmed; empty means none).
 alter table public.expenses add column if not exists notes text
   check (notes is null or char_length(notes) between 1 and 500);
+-- How the split was entered. `shares` always holds the resulting amounts (in the trip's money),
+-- so balances never depend on these. split_weights: { "<person_id>": number } for 'shares'
+-- (e.g. 2 and 1) and 'percent' (adds up to 100); null for 'equal' and usually for 'exact'.
+alter table public.expenses add column if not exists split_mode text not null default 'equal'
+  check (split_mode in ('equal', 'exact', 'shares', 'percent'));
+alter table public.expenses add column if not exists split_weights jsonb;
+-- Rows from before split_mode existed may say 'equal' with shares set; read those as 'exact'.
 create index if not exists expenses_trip_idx on public.expenses (trip_id, expense_date);
 -- Earlier versions deleted a person's expenses along with them. Now a person who is used in
 -- an expense can't be deleted (see people_used_guard); the payer reference is only checked
@@ -129,6 +136,7 @@ returns trigger language plpgsql set search_path = public as $$
 declare
   v_found int;
   v_sum numeric;
+  v_wsum numeric;
 begin
   if tg_op = 'UPDATE' then
     new.kind := old.kind; -- an expense can't become a payment or vice versa
@@ -166,6 +174,40 @@ begin
     select sum((value #>> '{}')::numeric) into v_sum from jsonb_each(new.shares);
     if v_sum <> new.amount then
       raise exception 'Split amounts (%) must add up to the total (%)', v_sum, new.amount;
+    end if;
+  end if;
+
+  -- Older clients only send shares, so the mode follows them when it doesn't fit.
+  if new.shares is null then
+    new.split_mode := 'equal';
+    new.split_weights := null;
+  elsif new.split_mode is null or new.split_mode = 'equal' then
+    new.split_mode := 'exact';
+  end if;
+  if new.split_mode in ('shares', 'percent') and new.split_weights is null then
+    raise exception 'Missing split weights';
+  end if;
+  if new.split_weights is not null then
+    if jsonb_typeof(new.split_weights) <> 'object'
+       or (select count(*) from jsonb_each(new.split_weights)) <> cardinality(new.split_among)
+       or exists (
+         select 1 from jsonb_each(new.split_weights) w
+         where jsonb_typeof(w.value) <> 'number'
+            or not (new.shares ? w.key)
+            or (w.value #>> '{}')::numeric <= 0
+            or (w.value #>> '{}')::numeric > 1000000000
+            or round((w.value #>> '{}')::numeric, 2) <> (w.value #>> '{}')::numeric)
+    then
+      raise exception 'Invalid split weights';
+    end if;
+    select sum((value #>> '{}')::numeric) into v_wsum from jsonb_each(new.split_weights);
+    if new.split_mode = 'percent' and v_wsum <> 100 then
+      raise exception 'Percentages must add up to 100 (they add up to %)', v_wsum;
+    end if;
+    -- Each amount must be its weight's part of the total, give or take the rounding to paise.
+    if exists (select 1 from jsonb_each(new.shares) s
+               where abs((s.value #>> '{}')::numeric - new.amount * (new.split_weights->>s.key)::numeric / v_wsum) > 0.01) then
+      raise exception 'Split amounts don''t match the shares or percentages';
     end if;
   end if;
   if new.kind = 'settlement'
@@ -585,13 +627,16 @@ $$;
 revoke all on function public.person_name(uuid) from public, anon, authenticated;
 
 -- Who an expense is split between, readable: names in split order, or "custom amounts".
-create or replace function public.split_label(p_among uuid[], p_shares jsonb)
+drop function if exists public.split_label(uuid[], jsonb);
+create or replace function public.split_label(p_among uuid[], p_shares jsonb, p_mode text default null)
 returns text language sql stable security definer set search_path = public, pg_temp as $$
-  select case when p_shares is not null then 'custom amounts'
+  select case when p_mode = 'shares' then 'by shares'
+              when p_mode = 'percent' then 'by percentage'
+              when p_shares is not null then 'custom amounts'
               else (select string_agg(coalesce(p.name, '?'), ', ' order by u.o)
                     from unnest(p_among) with ordinality u(id, o) left join people p on p.id = u.id) end;
 $$;
-revoke all on function public.split_label(uuid[], jsonb) from public, anon, authenticated;
+revoke all on function public.split_label(uuid[], jsonb, text) from public, anon, authenticated;
 
 create or replace function public.expenses_activity()
 returns trigger language plpgsql security definer set search_path = public, pg_temp as $$
@@ -624,9 +669,10 @@ begin
   if new.expense_date is distinct from old.expense_date then
     v_changes := v_changes || jsonb_build_object('expense_date', jsonb_build_array(old.expense_date, new.expense_date));
   end if;
-  if new.split_among is distinct from old.split_among or new.shares is distinct from old.shares then
+  if new.split_among is distinct from old.split_among or new.shares is distinct from old.shares
+     or new.split_mode is distinct from old.split_mode or new.split_weights is distinct from old.split_weights then
     v_changes := v_changes || jsonb_build_object('split',
-      jsonb_build_array(split_label(old.split_among, old.shares), split_label(new.split_among, new.shares)));
+      jsonb_build_array(split_label(old.split_among, old.shares, old.split_mode), split_label(new.split_among, new.shares, new.split_mode)));
   end if;
   if new.category is distinct from old.category then
     v_changes := v_changes || jsonb_build_object('category', jsonb_build_array(old.category, new.category));
@@ -877,6 +923,7 @@ begin
                             'paid_by', e.paid_by, 'expense_date', e.expense_date,
                             'split_among', e.split_among, 'shares', e.shares,
                             'added_via', e.added_via, 'kind', e.kind, 'category', e.category, 'notes', e.notes,
+                            'split_mode', e.split_mode, 'split_weights', e.split_weights,
                             'created_at', e.created_at) order by e.created_at)
                           from expenses e where e.trip_id = v_id), '[]'::json));
 end;
@@ -921,7 +968,7 @@ end;
 $$;
 
 -- p_extra (optional, newer clients) carries the optional expense fields as a JSON object:
--- { notes }. Older clients that don't send it still work: a new expense gets no notes, and an
+-- { notes, split_mode, split_weights }. Older clients that don't send it still work: a new expense gets no notes, and an
 -- edit leaves the notes as they were.
 create or replace function public.link_expense_extra(p_extra jsonb)
 returns jsonb language plpgsql immutable set search_path = public, pg_temp as $$
@@ -934,6 +981,12 @@ begin
   end if;
   if p_extra ? 'notes' and jsonb_typeof(p_extra->'notes') not in ('string', 'null') then
     raise exception 'Notes must be text';
+  end if;
+  if p_extra ? 'split_mode' and jsonb_typeof(p_extra->'split_mode') not in ('string', 'null') then
+    raise exception 'Invalid split mode';
+  end if;
+  if p_extra ? 'split_weights' and jsonb_typeof(p_extra->'split_weights') not in ('object', 'null') then
+    raise exception 'Invalid split weights';
   end if;
   return p_extra;
 end;
@@ -952,8 +1005,10 @@ declare
   v_x jsonb := link_expense_extra(p_extra);
   r expenses;
 begin
-  insert into expenses (trip_id, description, amount, paid_by, expense_date, split_among, shares, added_via, category, notes)
-  values (v_id, trim(p_description), p_amount, p_paid_by, p_date, p_split_among, p_shares, 'link', p_category, v_x->>'notes')
+  insert into expenses (trip_id, description, amount, paid_by, expense_date, split_among, shares, added_via, category, notes,
+                        split_mode, split_weights)
+  values (v_id, trim(p_description), p_amount, p_paid_by, p_date, p_split_among, p_shares, 'link', p_category, v_x->>'notes',
+          v_x->>'split_mode', nullif(v_x->'split_weights', 'null'::jsonb))
   returning * into r;
   return to_json(r);
 end;
@@ -974,7 +1029,9 @@ declare
 begin
   update expenses set description = trim(p_description), amount = p_amount, paid_by = p_paid_by,
     expense_date = p_date, split_among = p_split_among, shares = p_shares, category = p_category,
-    notes = case when v_x is null then notes else v_x->>'notes' end
+    notes = case when v_x is null then notes else v_x->>'notes' end,
+    -- Without p_extra the mode follows p_shares (see validate_expense).
+    split_mode = v_x->>'split_mode', split_weights = nullif(v_x->'split_weights', 'null'::jsonb)
   where id = p_id and trip_id = v_id and kind = 'expense'
   returning * into r;
   if r.id is null then
@@ -1152,6 +1209,7 @@ declare
   v_created timestamptz;
   v_key text;
   v_val jsonb;
+  v_weights jsonb;
   i int := 0;
 begin
   if v_uid is null then
@@ -1255,6 +1313,7 @@ begin
 
       v_split := e->'split';
       v_shares := null;
+      v_weights := null;
       if jsonb_typeof(v_split) is distinct from 'object' then
         raise exception 'missing split';
       elsif v_split->>'type' = 'equal' then
@@ -1274,6 +1333,20 @@ begin
           v_shares := v_shares || jsonb_build_object(v_map->>v_key, v_val);
         end loop;
         v_among := array(select key::uuid from jsonb_each(v_shares));
+        -- Optional: how the amounts were entered (validate_expense checks they match).
+        if v_split ? 'weights' and jsonb_typeof(v_split->'weights') <> 'null' then
+          if jsonb_typeof(v_split->'weights') <> 'object' then raise exception 'invalid split weights'; end if;
+          v_weights := '{}';
+          for v_key, v_val in select key, value from jsonb_each(v_split->'weights') loop
+            if not v_map ? v_key then
+              raise exception 'the split includes someone who isn''t in the people list';
+            end if;
+            v_weights := v_weights || jsonb_build_object(v_map->>v_key, v_val);
+          end loop;
+        end if;
+        if v_split ? 'mode' and (v_split->>'mode') not in ('exact', 'shares', 'percent') then
+          raise exception 'unknown split mode';
+        end if;
       else
         raise exception 'unknown split type';
       end if;
@@ -1289,10 +1362,12 @@ begin
 
       -- validate_expense() trigger re-checks payer/split membership and that shares add up.
       -- Payments have no category; one in the file is ignored.
-      insert into expenses (trip_id, description, amount, paid_by, expense_date, split_among, shares, added_via, kind, created_at, category, notes)
+      insert into expenses (trip_id, description, amount, paid_by, expense_date, split_among, shares, added_via, kind, created_at, category, notes,
+                            split_mode, split_weights)
       values (v_trip, trim(e->>'description'), (e->>'amount')::numeric, (v_map->>(e->>'paidBy'))::uuid,
               v_date, v_among, v_shares, coalesce(e->>'addedVia', 'owner'), coalesce(e->>'kind', 'expense'), v_created,
-              case when coalesce(e->>'kind', 'expense') = 'expense' then e->>'category' end, e->>'notes');
+              case when coalesce(e->>'kind', 'expense') = 'expense' then e->>'category' end, e->>'notes',
+              v_split->>'mode', v_weights);
     exception when others then
       raise exception 'Expense #%: %', i, sqlerrm;
     end;

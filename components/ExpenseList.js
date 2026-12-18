@@ -1,6 +1,7 @@
 "use client";
 
 import { money } from "@/lib/format";
+import { weightLabel } from "@/lib/split";
 import { CATEGORIES, NO_CATEGORY, categoryColor, categoryLabel, isCategory } from "@/lib/categories";
 import Icon from "./ui/Icon";
 import { useConfirm } from "./ui/Confirm";
@@ -102,7 +103,9 @@ export default function ExpenseList({ people, expenses, canEdit, canDelete, canU
               Paid by <strong className="strong">{name(e.paidBy)}</strong>
               {familyOf(e.paidBy) && <span className="family-tag">{familyOf(e.paidBy)}</span>}
               {" · "}
-              {e.shares
+              {e.shares && (e.splitMode === "shares" || e.splitMode === "percent")
+                ? `${e.splitMode === "shares" ? "By shares" : "By %"}: ${Object.entries(e.shares).map(([id, amt]) => `${name(id)} ${weightLabel(e.splitMode, e.splitWeights?.[id]) ?? ""} (${money(amt)})`).join(", ")}`
+                : e.shares
                 ? Object.entries(e.shares).map(([id, amt]) => `${name(id)} ${money(amt)}`).join(", ")
                 : e.splitAmong.length === people.length && people.length > 1
                   ? `Split equally among everyone (${e.splitAmong.length})`

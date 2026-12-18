@@ -20,7 +20,7 @@ const ok = ({ data, error }) => {
 const toExpense = (r) => ({
   id: r.id, description: r.description, amount: Number(r.amount), paidBy: r.paid_by, date: r.expense_date,
   splitAmong: r.split_among, shares: r.shares, addedVia: r.added_via, kind: r.kind, createdAt: Date.parse(r.created_at),
-  category: r.category, notes: r.notes ?? "",
+  category: r.category, notes: r.notes ?? "", splitMode: r.split_mode, splitWeights: r.split_weights,
 });
 
 let alice, bob, anon, aliceTrip, people, hotel, taxi;
@@ -1167,4 +1167,53 @@ test("notes: owner and editable links set, change and clear notes; logged, expor
   const copy = ok(await c.rpc("import_trip", { p_data: file }));
   const notes = ok(await c.from("expenses").select("notes").eq("trip_id", copy)).map((x) => x.notes).filter(Boolean).sort();
   assert.deepEqual(notes, ["Room 205"]);
+});
+
+test("split modes: shares and percentages are stored with their amounts and checked by the server", { skip }, async () => {
+  const c = await signUp();
+  const tripId = ok(await c.from("trips").insert({ name: "Split Trip" }).select("id").single()).id;
+  const [a, b, d] = ok(await c.from("people").insert(["A", "B", "D"].map((name) => ({ trip_id: tripId, name }))).select("id")).map((p) => p.id);
+  const base = { trip_id: tripId, description: "Villa", amount: 100, paid_by: a, expense_date: "2026-12-01", split_among: [a, b, d] };
+  const sharesRow = ok(await c.from("expenses").insert({
+    ...base, shares: { [a]: 50, [b]: 25, [d]: 25 }, split_mode: "shares", split_weights: { [a]: 2, [b]: 1, [d]: 1 },
+  }).select("*").single());
+  assert.equal(sharesRow.split_mode, "shares");
+  const pct = ok(await c.from("expenses").insert({
+    ...base, shares: { [a]: 33.34, [b]: 33.33, [d]: 33.33 }, split_mode: "percent", split_weights: { [a]: 33.34, [b]: 33.33, [d]: 33.33 },
+  }).select("*").single());
+  assert.equal(pct.split_mode, "percent");
+  // Equal and exact splits: the mode follows shares, weights are dropped.
+  assert.equal(ok(await c.from("expenses").insert({ ...base, split_mode: "shares", split_weights: { [a]: 1 } }).select("*").single()).split_mode, "equal");
+  assert.equal(ok(await c.from("expenses").insert({ ...base, shares: { [a]: 60, [b]: 20, [d]: 20 } }).select("*").single()).split_mode, "exact");
+
+  const bad = (over) => errOf(c.from("expenses").insert({ ...base, shares: { [a]: 50, [b]: 25, [d]: 25 }, split_mode: "shares", split_weights: { [a]: 2, [b]: 1, [d]: 1 }, ...over }));
+  assert.match(await bad({ split_weights: null }), /Missing split weights/);
+  assert.match(await bad({ split_weights: { [a]: 2, [b]: 1 } }), /Invalid split weights/);
+  assert.match(await bad({ split_weights: { [a]: 2, [b]: 1, [d]: 0 } }), /Invalid split weights/);
+  assert.match(await bad({ split_weights: { [a]: 2, [b]: 1, [d]: "1" } }), /Invalid split weights/);
+  assert.match(await bad({ split_weights: { [a]: 1, [b]: 1, [d]: 1 } }), /don't match/);
+  assert.match(await bad({ split_mode: "percent", split_weights: { [a]: 50, [b]: 25, [d]: 24 } }), /add up to 100/);
+  assert.match(await bad({ split_mode: "thirds" }), /check constraint|split_mode/);
+
+  // Share links send the mode in p_extra; older link clients that don't are read as exact amounts.
+  const token = ok(await c.from("share_links").insert({ trip_id: tripId, permission: "editable" }).select("token").single()).token;
+  const args = { p_token: token, p_description: "Boat", p_amount: 90, p_paid_by: b, p_date: "2026-12-02", p_split_among: [a, b], p_shares: { [a]: 60, [b]: 30 } };
+  const viaLink = ok(await anon.rpc("trip_add_expense", { ...args, p_extra: { split_mode: "shares", split_weights: { [a]: 2, [b]: 1 } } }));
+  assert.deepEqual([viaLink.split_mode, viaLink.split_weights], ["shares", { [a]: 2, [b]: 1 }]);
+  const upd = { ...args, p_id: viaLink.id };
+  delete upd.p_description;
+  upd.p_description = "Boat ride";
+  const old = ok(await anon.rpc("trip_update_expense", upd));
+  assert.deepEqual([old.split_mode, old.split_weights], ["exact", null]);
+  assert.match(await errOf(anon.rpc("trip_update_expense", { ...upd, p_extra: { split_mode: "percent", split_weights: { [a]: 50, [b]: 50 } } })), /don't match/);
+
+  const acts = ok(await c.from("trip_activity").select("details").eq("trip_id", tripId).eq("action", "expense.edited"));
+  assert.deepEqual(acts.at(-1).details.changes.split, ["by shares", "custom amounts"]);
+
+  // Trip files keep the mode and weights.
+  const file = buildTripExport(await loadTrip(c, tripId));
+  const copy = ok(await c.rpc("import_trip", { p_data: file }));
+  const rows = ok(await c.from("expenses").select("split_mode,split_weights").eq("trip_id", copy));
+  assert.deepEqual(rows.map((r) => r.split_mode).sort(), ["equal", "exact", "exact", "percent", "shares"]);
+  assert.deepEqual(Object.values(rows.find((r) => r.split_mode === "shares").split_weights).sort(), [1, 1, 2]);
 });

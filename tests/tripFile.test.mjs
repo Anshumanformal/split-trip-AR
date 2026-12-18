@@ -84,6 +84,26 @@ test("expense notes are optional, trimmed on export and length-checked on import
   assert.throws(() => roundTrip(bad(["x"])), /notes/);
 });
 
+test("split mode and weights are exported and checked on import; older files without them still import", () => {
+  const t = sampleTrip();
+  t.expenses[0] = { ...t.expenses[0], splitMode: "percent", splitWeights: { [A]: 20, [B]: 30, [C]: 50 } };
+  const f = buildTripExport(t);
+  const taxi = f.expenses.find((e) => e.description === "Taxi");
+  assert.equal(taxi.split.type, "exact");
+  assert.equal(taxi.split.mode, "percent");
+  assert.deepEqual(Object.values(taxi.split.weights), [20, 30, 50]);
+  roundTrip(f);
+  const withSplit = (split) => ({ ...f, expenses: f.expenses.map((e) => (e.description === "Taxi" ? { ...e, split: { ...e.split, ...split } } : e)) });
+  assert.throws(() => roundTrip(withSplit({ weights: { p1: 20, p2: 30, p3: 40 } })), /add up to 100/);
+  assert.throws(() => roundTrip(withSplit({ weights: { p1: 20, p2: 80 } })), /same people/);
+  assert.throws(() => roundTrip(withSplit({ mode: "magic" })), /split mode/);
+  assert.throws(() => roundTrip(withSplit({ mode: "shares", weights: undefined })), /missing split weights/);
+  roundTrip(withSplit({ mode: "shares", weights: { p1: 2, p2: 3, p3: 5 } }));
+  // Exact amounts with no mode (older files)
+  const plain = buildTripExport(sampleTrip());
+  assert.equal("mode" in plain.expenses.find((e) => e.description === "Taxi").split, false);
+});
+
 test("rejects invalid JSON and non-trip files", () => {
   assert.throws(() => parseTripFile("{not json"), /isn't valid JSON/);
   assert.throws(() => parseTripFile("[]"), /isn't a SplitTripAR trip file/);
