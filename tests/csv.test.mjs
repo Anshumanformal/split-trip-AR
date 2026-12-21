@@ -30,3 +30,14 @@ test("CSV cells and file name", () => {
   assert.deepEqual([csvCell(null), csvCell(-5), csvCell("-5"), csvCell("@x"), csvCell("a,b")], ["", "-5", "'-5", "'@x", '"a,b"']);
   assert.equal(csvFileName("Goa 2026!", new Date(2026, 5, 1)), "splittripar-goa-2026-2026-06-01.csv");
 });
+
+test("money given is its own row type with no category or split", () => {
+  const csv = buildTripCsv({
+    trip: { name: "T", currency: "INR" },
+    people: [{ id: "a", name: "Asha" }, { id: "b", name: "Ravi" }],
+    expenses: [{ id: "1", kind: "transfer", description: "Loan", amount: 20, paidBy: "a", splitAmong: ["b"], shares: null, date: "2026-01-02", category: "food" }],
+  });
+  const row = csv.split("\r\n")[1].split(",");
+  assert.deepEqual(row.slice(0, 6), ["2026-01-02", "Loan (to Ravi)", "", "Money given", "Asha", "20"]);
+  assert.deepEqual(row.slice(-2), ["20", "-20"]);
+});

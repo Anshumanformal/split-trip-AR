@@ -3,6 +3,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { useRouter } from "next/navigation";
 import ExpenseForm from "./ExpenseForm";
+import TransferForm from "./TransferForm";
 import People from "./People";
 import Summary from "./Summary";
 import ExpenseList, { CategoryFilter } from "./ExpenseList";
@@ -130,6 +131,7 @@ export default function TripView({ api, onDeleted, initialNotice = null, onLoade
   const [tab, setTab] = useState("overview");
   const [editing, setEditing] = useState(null); // expense being edited
   const [adding, setAdding] = useState(false);
+  const [addKind, setAddKind] = useState("expense"); // Add dialog: "expense" or "transfer" (money given)
   const [renaming, setRenaming] = useState(false);
   const [splitting, setSplitting] = useState(false); // default split dialog
   const [exporting, setExporting] = useState(false);
@@ -275,9 +277,20 @@ export default function TripView({ api, onDeleted, initialNotice = null, onLoade
   const setExpenses = (fn) => setData((d) => ({ ...d, expenses: fn(d.expenses) }));
   const setPeople = (fn) => setData((d) => ({ ...d, people: fn(d.people) }));
   // Payments are between families; a recorded payment's people stand for their families.
+  const personName = (id) => latest.current?.people.find((p) => p.id === id)?.name || "someone";
   const partyName = (id) => (latest.current?.people.some((p) => p.id === id) ? familyIndex(latest.current.people).labelOf(id) : "someone");
 
-  const closeForms = () => { setAdding(false); setEditing(null); formDirty.current = false; };
+  const closeForms = () => { setAdding(false); setAddKind("expense"); setEditing(null); formDirty.current = false; };
+  // Switching between Expense and Money given clears the form: ask first if it has unsaved changes.
+  const switchAddKind = async (k) => {
+    if (k === addKind) return;
+    if (formDirty.current && !(await confirm({
+      title: "Discard changes?", icon: "alert", tone: "warning", confirmLabel: "Discard", cancelLabel: "Keep editing",
+      message: "Switching clears what you've typed so far.",
+    }))) return;
+    formDirty.current = false;
+    setAddKind(k);
+  };
 
   // An Undo that locks the trip closes the add/edit form: ask first if it has unsaved changes.
   const okToCloseForm = async () => !formDirty.current || confirm({
@@ -433,9 +446,28 @@ export default function TripView({ api, onDeleted, initialNotice = null, onLoade
         toast("Changes undone.");
       });
     }),
+    // Money given. The server locks the trip if this settles everyone.
+    addTransfer: (t) => write(async () => {
+      const res = await api.addTransfer(t);
+      setData((d) => ({ ...d, trip: { ...d.trip, ...res.trip }, expenses: [...d.expenses, res.expense] }));
+      closeForms();
+      const x = res.expense;
+      const what = `${personName(x.paidBy)} gave ${personName(x.splitAmong[0])} ${money(x.amount)}`;
+      const text = res.trip.is_locked ? `Recorded: ${what}. All balances are settled, so the trip is now locked.` : `Recorded: ${what}.`;
+      if (!isOwner) return toast(`${text}${res.trip.is_locked ? "" : " Made a mistake? You can edit it from the list."}`);
+      undoable(text, async () => {
+        if (res.trip.is_locked) {
+          const trip = await api.setLocked(false);
+          setData((d) => ({ ...d, trip }));
+        }
+        await api.removeExpense(x.id);
+        setExpenses((xs) => xs.filter((e) => e.id !== x.id));
+        toast(res.trip.is_locked ? "Removed. The trip is open again." : "Removed.");
+      });
+    }),
     removeExpense: (id) => toastErrors(() => write(async () => {
       const e = expenses.find((x) => x.id === id);
-      if (isPayment(e)) return unmarkPaid(e);
+      if (e.kind === "settlement") return unmarkPaid(e);
       await api.removeExpense(id);
       setExpenses((xs) => xs.filter((x) => x.id !== id));
       undoable(`Deleted “${e.description}”.`, async () => {
@@ -878,8 +910,22 @@ export default function TripView({ api, onDeleted, initialNotice = null, onLoade
       </div>
 
       {adding && canEdit && (
-        <Modal title="Add expense" description={`Record a payment for ${trip.name}.`} onClose={closeFormSafely}>
-          <ExpenseForm people={people} defaultSplit={trip.default_split} onSubmit={actions.addExpense} onCancel={closeFormSafely} onDirtyChange={trackDirty} />
+        <Modal
+          title={addKind === "transfer" ? "Record money given" : "Add expense"}
+          description={addKind === "transfer" ? `Money one person gave another in ${trip.name}.` : `Record a payment for ${trip.name}.`}
+          onClose={closeFormSafely}
+        >
+          <div className="segmented" role="group" aria-label="What to add" style={{ marginBottom: "var(--space-4)" }}>
+            <button type="button" aria-pressed={addKind === "expense"} className={addKind === "expense" ? "active" : ""} onClick={() => switchAddKind("expense")}>
+              <Icon name="receipt" size={14} /> Expense
+            </button>
+            <button type="button" aria-pressed={addKind === "transfer"} className={addKind === "transfer" ? "active" : ""} onClick={() => switchAddKind("transfer")}>
+              <Icon name="send" size={14} /> Money given
+            </button>
+          </div>
+          {addKind === "transfer"
+            ? <TransferForm people={people} onSubmit={actions.addTransfer} onCancel={closeFormSafely} onDirtyChange={trackDirty} />
+            : <ExpenseForm people={people} defaultSplit={trip.default_split} onSubmit={actions.addExpense} onCancel={closeFormSafely} onDirtyChange={trackDirty} />}
         </Modal>
       )}
       {filesExpense && (
@@ -890,11 +936,21 @@ export default function TripView({ api, onDeleted, initialNotice = null, onLoade
         />
       )}
       {editing && canEdit && (
-        <Modal title="Edit expense" onClose={closeFormSafely}>
-          <ExpenseForm
-            key={editing.id} people={people} initial={editing}
-            onSubmit={(e) => actions.updateExpense(editing.id, e)} onCancel={closeFormSafely} onDirtyChange={trackDirty}
-          />
+        <Modal title={editing.kind === "transfer" ? "Edit money given" : "Edit expense"} onClose={closeFormSafely}>
+          {editing.kind === "transfer" ? (
+            <TransferForm
+              key={editing.id} people={people} initial={editing} onCancel={closeFormSafely} onDirtyChange={trackDirty}
+              onSubmit={(t) => actions.updateExpense(editing.id, {
+                description: t.description || "Money given", amount: t.amount, paidBy: t.from, date: t.date,
+                splitAmong: [t.to], shares: null, category: null, notes: t.notes,
+              })}
+            />
+          ) : (
+            <ExpenseForm
+              key={editing.id} people={people} initial={editing}
+              onSubmit={(e) => actions.updateExpense(editing.id, e)} onCancel={closeFormSafely} onDirtyChange={trackDirty}
+            />
+          )}
         </Modal>
       )}
       {splitting && !locked && isOwner && <DefaultSplitModal people={people} split={trip.default_split} onSave={actions.setDefaultSplit} onClose={() => setSplitting(false)} />}

@@ -1,5 +1,5 @@
 import { useEffect, useState } from "react";
-import { computeFamilyTotals, computeTotals, computeSettlements, isPayment, spendingOnly } from "@/lib/calc";
+import { computeFamilyTotals, computeTotals, computeSettlements, spendingOnly } from "@/lib/calc";
 import { useMoney } from "@/lib/useMoney";
 import Icon from "./ui/Icon";
 import { Avatar, EmptyState } from "./ui/Primitives";
@@ -21,8 +21,10 @@ export default function Summary({ people, expenses, header, onMarkPaid, onUnmark
   const spent = computeFamilyTotals(people, computeTotals(people, spendingOnly(expenses)));
   const totals = computeFamilyTotals(people, computeTotals(people, expenses));
   const settlements = computeSettlements(totals);
-  const payments = expenses.filter(isPayment).sort((a, b) => b.createdAt - a.createdAt);
+  const payments = expenses.filter((e) => e.kind === "settlement").sort((a, b) => b.createdAt - a.createdAt);
   const paidBack = payments.reduce((s, e) => s + e.amount, 0);
+  const given = expenses.filter((e) => e.kind === "transfer").reduce((s, e) => s + e.amount, 0);
+  const netIncludes = [paidBack && `${money(paidBack)} already paid back`, given && `${money(given)} money given`].filter(Boolean).join(" and ");
   const [busy, setBusy] = useState(null); // one action at a time, so a double click can't record twice
   const [paying, setPaying] = useState(null); // settlement shown in the Pay dialog
   async function run(key, fn) {
@@ -58,7 +60,7 @@ export default function Summary({ people, expenses, header, onMarkPaid, onUnmark
         <div className="list-head">
           <div>
             <h2 id="balances-title">Balances</h2>
-            <p className="muted small">What each {fam.hasFamilies ? "family" : "person"} paid versus their share{fam.hasFamilies ? " (expenses are split per head)" : ""}{paidBack ? `; net includes ${money(paidBack)} already paid back` : ""}.</p>
+            <p className="muted small">What each {fam.hasFamilies ? "family" : "person"} paid versus their share{fam.hasFamilies ? " (expenses are split per head)" : ""}{netIncludes ? `; net includes ${netIncludes}` : ""}.</p>
           </div>
           {header}
         </div>

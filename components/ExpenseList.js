@@ -7,6 +7,7 @@ import { CATEGORIES, NO_CATEGORY, categoryColor, categoryLabel, isCategory } fro
 import Icon from "./ui/Icon";
 import { useConfirm } from "./ui/Confirm";
 import { familyIndex } from "./families";
+import { isPayment } from "@/lib/calc";
 
 function DateTile({ iso }) {
   const d = new Date(iso + "T00:00:00");
@@ -31,7 +32,7 @@ export function CategoryTag({ category }) {
 // Category filter for the expense list (value "" = all; pair with matchesCategory from lib/categories).
 // Lists only categories that are used, and renders nothing until at least one expense has a category.
 export function CategoryFilter({ expenses, value, onChange }) {
-  const spend = expenses.filter((e) => e.kind !== "settlement");
+  const spend = expenses.filter((e) => !isPayment(e));
   const count = (key) => spend.filter((e) => (key === NO_CATEGORY ? !isCategory(e.category) : e.category === key)).length;
   const used = CATEGORIES.filter((c) => count(c.key));
   if (!used.length && !value) return null;
@@ -64,6 +65,9 @@ export default function ExpenseList({ people, expenses, canEdit, canDelete, canU
       title: "Unmark this payment?", tone: "warning", icon: "refresh", confirmLabel: "Unmark payment",
       message: `The ${money(e.amount)} payment from ${party(e.paidBy)} to ${party(e.splitAmong[0])} will be removed and balances recalculated.` +
         (tripLocked ? "\n\nThe trip is no longer fully settled, so it will be unlocked." : ""),
+    }) : e.kind === "transfer" ? await confirm({
+      title: "Delete money given?", tone: "danger", icon: "trash", confirmLabel: "Delete",
+      message: `${name(e.paidBy)} → ${name(e.splitAmong[0])} (${money(e.amount)}) will be removed and balances will be recalculated.`,
     }) : await confirm({
       title: "Delete expense?", tone: "danger", icon: "trash", confirmLabel: "Delete expense",
       message: `“${e.description}” (${money(e.amount)})${fileCounts?.[e.id] ? ` and its ${fileCounts[e.id] === 1 ? "attached file" : `${fileCounts[e.id]} attached files`}` : ""} will be permanently removed and balances will be recalculated.`,
@@ -88,6 +92,36 @@ export default function ExpenseList({ people, expenses, canEdit, canDelete, canU
             {canUnmark && (
               <button className="btn btn-ghost btn-sm" title="Unmark payment" aria-label={`Unmark payment from ${party(e.paidBy)} to ${party(e.splitAmong[0])}`} onClick={() => remove(e)}>
                 <Icon name="refresh" size={14} /> Unmark
+              </button>
+            )}
+          </div>
+        </li>
+      ) : e.kind === "transfer" ? (
+        <li key={e.id} className="expense expense-transfer">
+          <DateTile iso={e.date} />
+          <div className="expense-main">
+            <div className="expense-title">
+              <span className="truncate">{name(e.paidBy)} → {name(e.splitAmong[0])}</span>
+              <span className="badge badge-info"><Icon name="send" size={11} /> Money given</span>
+              {showSource && e.addedVia === "link" && <span className="badge badge-info"><Icon name="link" size={11} /> via link</span>}
+            </div>
+            <div className="expense-sub">
+              {e.description}
+              {(familyOf(e.paidBy) || familyOf(e.splitAmong[0])) && fam.groupOf(e.paidBy) !== fam.groupOf(e.splitAmong[0]) && ` · ${party(e.paidBy)} → ${party(e.splitAmong[0])}`}
+              {" · "}Not counted as spending
+            </div>
+            {e.notes && <div className="expense-notes" title={e.notes}><Icon name="message" size={12} /> {e.notes}</div>}
+          </div>
+          <div className="expense-side">
+            <span className="expense-amt">{money(e.amount)}</span>
+            {canEdit && (
+              <button className="icon-btn" title="Edit" aria-label={`Edit money given from ${name(e.paidBy)} to ${name(e.splitAmong[0])}`} onClick={() => onEdit(e)}>
+                <Icon name="edit" size={16} />
+              </button>
+            )}
+            {canDelete && (
+              <button className="icon-btn danger" title="Delete" aria-label={`Delete money given from ${name(e.paidBy)} to ${name(e.splitAmong[0])}`} onClick={() => remove(e)}>
+                <Icon name="trash" size={16} />
               </button>
             )}
           </div>

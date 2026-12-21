@@ -22,6 +22,7 @@ const PATHS = {
   wallet: "M20 12V8H6a2 2 0 0 1 0-4h12v4M4 6v12a2 2 0 0 0 2 2h14v-4M18 12a2 2 0 0 0 0 4h4v-4z",
   scale: "M12 3v18M5 21h14M3 7h18M6 7l-3 7a3 3 0 0 0 6 0zM18 7l-3 7a3 3 0 0 0 6 0z",
   arrowRight: "M5 12h14M12 5l7 7-7 7",
+  send: "M22 2 11 13M22 2l-7 20-4-9-9-4z",
   arrowLeft: "M19 12H5M12 19l-7-7 7-7",
   chevronDown: "m6 9 6 6 6-6",
   chevronRight: "m9 18 6-6-6-6",

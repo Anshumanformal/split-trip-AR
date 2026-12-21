@@ -52,6 +52,12 @@ function describe(row, money) {
       return { icon: "checkCircle", text: <>{w} marked <B>{d.from_name}</B> → <B>{d.to_name}</B> ({money(d.amount)}) as paid.</> };
     case "payment.unmarked":
       return { icon: "x", text: <>{w} unmarked the payment from <B>{d.from_name}</B> to <B>{d.to_name}</B> ({money(d.amount)}).</> };
+    case "transfer.added":
+      return { icon: "send", text: <>{w} recorded <B>{d.from_name}</B> → <B>{d.to_name}</B> ({money(d.amount)}){d.description && d.description !== "Money given" ? <>: <Q>{d.description}</Q></> : null}.</> };
+    case "transfer.edited":
+      return { icon: "edit", text: <>{w} edited money given <B>{d.from_name}</B> → <B>{d.to_name}</B>{d.old_amount != null && Number(d.old_amount) !== Number(d.amount) ? <> ({money(d.old_amount)} → {money(d.amount)})</> : <> ({money(d.amount)})</>}.</> };
+    case "transfer.deleted":
+      return { icon: "trash", text: <>{w} deleted money given <B>{d.from_name}</B> → <B>{d.to_name}</B> ({money(d.amount)}).</> };
     case "person.added":
       return { icon: "userPlus", text: <>{w} added <B>{d.name}</B>{d.family ? <> to the <B>{fam(d.family)}</B></> : null}.</> };
     case "person.removed":

@@ -107,13 +107,15 @@ create table if not exists public.expenses (
   split_among uuid[] not null,
   shares jsonb, -- null = equal split; otherwise { "<person_id>": amount, ... }
   added_via text not null default 'owner' check (added_via in ('owner', 'link')),
-  -- 'settlement' = a recorded payback (paid_by pays split_among[1]); counts towards
-  -- balances but not towards spending.
-  kind text not null default 'expense' check (kind in ('expense', 'settlement')),
+  -- 'settlement' = a recorded payback (paid_by pays split_among[1]); 'transfer' = money one
+  -- person gave another (a loan, an advance, cash); both count towards balances but not spending.
+  kind text not null default 'expense' check (kind in ('expense', 'settlement', 'transfer')),
   created_at timestamptz not null default now()
 );
 alter table public.expenses add column if not exists kind text not null default 'expense'
-  check (kind in ('expense', 'settlement'));
+  check (kind in ('expense', 'settlement', 'transfer'));
+alter table public.expenses drop constraint if exists expenses_kind_check;
+alter table public.expenses add constraint expenses_kind_check check (kind in ('expense', 'settlement', 'transfer'));
 -- Optional category (null = uncategorised). Payments never have one. Must match lib/categories.js.
 alter table public.expenses add column if not exists category text
   check (category in ('food', 'stay', 'transport', 'activities', 'shopping', 'groceries', 'other'));
@@ -170,7 +172,7 @@ begin
     if new.original_currency = v_cur then
       raise exception 'The original currency is the trip''s currency; enter the amount directly';
     end if;
-    if new.kind = 'settlement' then
+    if new.kind <> 'expense' then
       raise exception 'Payments are recorded in the trip''s currency';
     end if;
     if abs(new.amount - new.original_amount * new.conversion_rate) > 0.01 then
@@ -250,11 +252,11 @@ begin
       raise exception 'Split amounts don''t match the shares or percentages';
     end if;
   end if;
-  if new.kind = 'settlement'
+  if new.kind <> 'expense'
      and (new.shares is not null or cardinality(new.split_among) <> 1 or new.split_among[1] = new.paid_by) then
     raise exception 'A payment must go from one person to one other person';
   end if;
-  if new.kind = 'settlement' and new.category is not null then
+  if new.kind <> 'expense' and new.category is not null then
     raise exception 'Payments have no category';
   end if;
   if new.category not in ('food', 'stay', 'transport', 'activities', 'shopping', 'groceries', 'other') then
@@ -741,6 +743,18 @@ declare
   r expenses := case when tg_op = 'DELETE' then old else new end;
   v_changes jsonb := '{}';
 begin
+  if r.kind = 'transfer' then
+    if tg_op <> 'UPDATE' then
+      perform log_activity(r.trip_id, case when tg_op = 'INSERT' then 'transfer.added' else 'transfer.deleted' end,
+        jsonb_build_object('from_name', person_name(r.paid_by), 'to_name', person_name(r.split_among[1]), 'amount', r.amount, 'description', r.description));
+    elsif (new.amount, new.paid_by, new.split_among, new.description, new.expense_date, new.notes)
+          is distinct from (old.amount, old.paid_by, old.split_among, old.description, old.expense_date, old.notes) then
+      perform log_activity(r.trip_id, 'transfer.edited',
+        jsonb_build_object('from_name', person_name(new.paid_by), 'to_name', person_name(new.split_among[1]), 'amount', new.amount,
+                           'old_amount', old.amount, 'description', new.description));
+    end if;
+    return null;
+  end if;
   if r.kind = 'settlement' then
     if tg_op <> 'UPDATE' then
       perform log_activity(r.trip_id, case when tg_op = 'INSERT' then 'payment.marked' else 'payment.unmarked' end,
@@ -1154,7 +1168,7 @@ begin
     original_amount = case when v_x is null then case when p_amount = amount then original_amount end else (v_x->>'original_amount')::numeric end,
     original_currency = case when v_x is null then case when p_amount = amount then original_currency end else v_x->>'original_currency' end,
     conversion_rate = case when v_x is null then case when p_amount = amount then conversion_rate end else (v_x->>'conversion_rate')::numeric end
-  where id = p_id and trip_id = v_id and kind = 'expense'
+  where id = p_id and trip_id = v_id and kind in ('expense', 'transfer')
   returning * into r;
   if r.id is null then
     raise exception 'This expense no longer exists or you don''t have permission to edit it.';
@@ -1173,7 +1187,62 @@ grant execute on function public.trip_by_token(text), public.trip_add_person(tex
   public.trip_update_expense(text, uuid, text, numeric, uuid, date, uuid[], jsonb, text, jsonb),
   public.trip_set_upi(text, uuid, text) to anon, authenticated;
 
+-- ======================= Money given between people =======================
+
+-- Records money p_from gave p_to (a loan, an advance, cash for a shared cost). It changes balances
+-- like a payback but isn't spending. The admin calls it with p_trip; an Editable link with p_token.
+-- If it leaves nobody owing anything, the trip is locked automatically (like marking the last payment).
+create or replace function public.trip_add_transfer(
+  p_trip uuid, p_token text, p_from uuid, p_to uuid, p_amount numeric, p_date date,
+  p_description text default null, p_notes text default null)
+returns json language plpgsql security definer set search_path = public, pg_temp as $$
+declare
+  v_trip uuid;
+  v_via text := 'owner';
+  v_locked boolean;
+  r expenses;
+  t trips;
+begin
+  if p_token is not null then
+    v_trip := link_trip(p_token, true);
+    v_via := 'link';
+  else
+    select id into v_trip from trips where id = p_trip and owner_id = auth.uid() and deleted_at is null;
+    if v_trip is null then
+      raise exception 'This trip no longer exists or you don''t have permission to change it.';
+    end if;
+  end if;
+  -- FOR UPDATE: like trip_mark_paid, so the "everyone is settled" check sees every change.
+  select is_locked into v_locked from trips where id = v_trip for update;
+  if v_locked then
+    raise exception 'This trip is locked by the admin. No changes can be made.';
+  end if;
+  if p_amount is null or p_amount <= 0 or round(p_amount, 2) <> p_amount then
+    raise exception 'Enter an amount above 0 with at most 2 decimals';
+  end if;
+  if p_from is null or p_to is null or p_from = p_to then
+    raise exception 'Choose two different people';
+  end if;
+  insert into expenses (trip_id, description, amount, paid_by, expense_date, split_among, kind, added_via, notes)
+  values (v_trip, coalesce(nullif(btrim(p_description), ''), 'Money given'), p_amount, p_from, p_date, array[p_to], 'transfer', v_via, p_notes)
+  returning * into r;
+
+  if not exists (select 1 from trip_family_balances(v_trip) where bal <> 0) then
+    perform set_config('app.lock_auto', 'on', true); -- logged as an automatic lock
+    update trips set is_locked = true where id = v_trip;
+    perform set_config('app.lock_auto', '', true);
+  end if;
+  select * into t from trips where id = v_trip;
+  return json_build_object(
+    'expense', to_json(r),
+    'trip', json_build_object('id', t.id, 'name', t.name, 'is_locked', t.is_locked, 'locked_at', t.locked_at));
+end;
+$$;
+revoke all on function public.trip_add_transfer(uuid, text, uuid, uuid, numeric, date, text, text) from public;
+grant execute on function public.trip_add_transfer(uuid, text, uuid, uuid, numeric, date, text, text) to anon, authenticated;
+
 -- ======================= Settling up (admin only) =======================
+
 
 -- Net balance per person in paise (paid minus share), exactly like lib/calc.js:
 -- equal splits give the leftover paise to the first people in split order.
@@ -1429,7 +1498,7 @@ begin
       if e ? 'addedVia' and (e->>'addedVia') not in ('owner', 'link') then
         raise exception 'invalid "addedVia"';
       end if;
-      if e ? 'kind' and (e->>'kind') not in ('expense', 'settlement') then
+      if e ? 'kind' and (e->>'kind') not in ('expense', 'settlement', 'transfer') then
         raise exception 'invalid "kind"';
       end if;
       if e ? 'category' and (jsonb_typeof(e->'category') not in ('string', 'null')

@@ -261,3 +261,18 @@ test("reports cover one currency: mixed currencies are rejected", async () => {
   const doc = await createReportPdf(buildTripReport({ ...goa, currency: "USD" }));
   assert.ok(doc.output().length > 1000);
 });
+
+test("money given changes balances but isn't spending; it's listed separately from paybacks", async () => {
+  const lend = { ...ex(9, 50, "b", ["a"], "2026-03-02", "Cash for fuel"), kind: "transfer" };
+  const r = buildTripReport({ ...goa, expenses: [...goa.expenses, lend] });
+  const t = r.trips[0];
+  assert.equal(t.totalC, 40050);
+  assert.equal(t.expenseCount, 2);
+  assert.equal(t.paidBackC, 0);
+  assert.deepEqual(t.paybacks, []);
+  assert.deepEqual(t.transfers, [{ from: "Ravi", to: "Asha", amt: 5000, date: "2026-03-02", description: "Cash for fuel" }]);
+  // Ravi owed 99.75 and gave Asha 50, so now owes 49.75.
+  assert.deepEqual(t.settlements, [{ from: "Ravi", to: "Asha", amt: 4975 }]);
+  const doc = await createReportPdf(r);
+  assert.equal(new TextDecoder().decode(doc.output("arraybuffer").slice(0, 5)), "%PDF-");
+});

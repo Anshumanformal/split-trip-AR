@@ -1391,3 +1391,78 @@ test("default split: owner sets shares or percentages for new expenses; validate
   const acts = (await activity(c, id)).filter((r) => r.action === "trip.default_split_changed").map((r) => [r.details.from, r.details.to]);
   assert.deepEqual(acts, [[null, "percent"], ["percent", "shares"], ["shares", null]]);
 });
+
+test("money given: admin and editable links record transfers; balances move, spending doesn't; auto-lock when settled", { skip }, async () => {
+  const c = await signUp();
+  const id = ok(await c.from("trips").insert({ name: "Loans" }).select("id").single()).id;
+  const [a, b, x] = ok(await c.from("people").insert([["A", null], ["B", null], ["C", "Fam"]].map(([name, family]) => ({ trip_id: id, name, family }))).select("id")).map((p) => p.id);
+  const give = (from, to, amount, extra = {}) => c.rpc("trip_add_transfer", { p_trip: id, p_token: null, p_from: from, p_to: to, p_amount: amount, p_date: "2026-12-20", ...extra });
+
+  // A lends B 500: B now owes A 500. Not locked: A and B aren't even.
+  const r1 = ok(await give(a, b, 500, { p_description: "  Cash for fuel ", p_notes: "Returned later" }));
+  assert.equal(r1.expense.kind, "transfer");
+  assert.equal(r1.expense.description, "Cash for fuel");
+  assert.equal(r1.expense.added_via, "owner");
+  assert.equal(r1.trip.is_locked, false);
+  assert.equal(ok(await give(b, a, 1, { p_description: "" })).expense.description, "Money given");
+  assert.match(await errOf(give(a, a, 10)), /two different people/);
+  assert.match(await errOf(give(a, b, 0)), /above 0/);
+  assert.match(await errOf(give(a, b, 1.005)), /2 decimals/);
+  assert.match(await errOf(give(a, crypto.randomUUID(), 5)), /not part of this trip/);
+  // Transfers have no category, other currency or split.
+  const t1 = r1.expense.id;
+  assert.match(await errOf(c.from("expenses").update({ category: "food" }).eq("id", t1).select("id")), /no category/);
+  assert.match(await errOf(c.from("expenses").update({ split_among: [b, x] }).eq("id", t1).select("id")), /one other person/);
+  // Owner edits it; kind can't change.
+  const ed = ok(await c.from("expenses").update({ amount: 400, kind: "expense" }).eq("id", t1).select("kind,amount").single());
+  assert.deepEqual([ed.kind, Number(ed.amount)], ["transfer", 400]);
+  const bal = async () => Object.fromEntries(ok(await c.rpc("trip_balances", { p_trip: id })).map((r) => [r.person_id, Number(r.bal)]));
+  assert.deepEqual(await bal(), { [a]: 39900, [b]: -39900, [x]: 0 });
+
+  // Editable link records and edits; readonly can't. Same-family check doesn't apply.
+  const [ed1, ro] = ok(await c.from("share_links").insert([{ trip_id: id, permission: "editable" }, { trip_id: id, permission: "readonly" }]).select("token,permission"))
+    .sort((p, q) => p.permission.localeCompare(q.permission)).map((l) => l.token);
+  const viaLink = (token, from, to, amount) => anon.rpc("trip_add_transfer", { p_trip: null, p_token: token, p_from: from, p_to: to, p_amount: amount, p_date: "2026-12-20" });
+  assert.match(await errOf(viaLink(ro, x, a, 10)), /readonly/);
+  const lr = ok(await viaLink(ed1, x, a, 10));
+  assert.equal(lr.expense.added_via, "link");
+  const le = ok(await anon.rpc("trip_update_expense", { p_token: ed1, p_id: lr.expense.id, p_description: "Snacks money", p_amount: 20, p_paid_by: x, p_date: "2026-12-20", p_split_among: [a], p_shares: null }));
+  assert.deepEqual([le.kind, Number(le.amount), le.description], ["transfer", 20, "Snacks money"]);
+  // Another trip's owner can't record on this trip.
+  const other = await signUp();
+  assert.match(await errOf(other.rpc("trip_add_transfer", { p_trip: id, p_token: null, p_from: a, p_to: b, p_amount: 5, p_date: "2026-12-20" })), /permission/);
+
+  // Paying everything back settles the trip and locks it automatically.
+  // Balances now: A +399 - 20 = 379... A: 39900-2000=37900, B: -39900, C: +2000.
+  const r2 = ok(await give(b, a, 379));
+  assert.equal(r2.trip.is_locked, false);
+  const r3 = ok(await give(b, x, 20));
+  assert.equal(r3.trip.is_locked, true);
+  assert.match(await errOf(give(a, b, 1)), /locked/);
+  assert.match(await errOf(viaLink(ed1, a, b, 1)), /locked/);
+
+  const acts = (await activity(c, id)).map((r) => r.action);
+  assert.ok(acts.includes("transfer.added") && acts.includes("transfer.edited"));
+  assert.equal(acts.filter((x) => x === "trip.locked").length, 1);
+  const lockAct = (await activity(c, id)).find((r) => r.action === "trip.locked");
+  assert.equal(lockAct.details.auto, true);
+  ok(await c.from("trips").update({ is_locked: false }).eq("id", id).select("id"));
+  ok(await c.from("expenses").delete().eq("id", t1));
+  assert.ok((await activity(c, id)).some((r) => r.action === "transfer.deleted" && r.details.description === "Cash for fuel"));
+  // Undo of a delete re-inserts it as money given (same id).
+  const gone = r1.expense;
+  ok(await c.from("expenses").insert({ id: gone.id, trip_id: id, description: gone.description, amount: 400, paid_by: a, expense_date: gone.expense_date,
+    split_among: [b], kind: "transfer", added_via: "owner" }).select("id").single());
+  assert.equal(ok(await c.from("expenses").select("kind").eq("id", gone.id).single()).kind, "transfer");
+  // Export and import keep transfers, outside spending, with the same balances.
+  const src = await loadTrip(c, id);
+  const { data, preview } = parseTripFile(JSON.stringify(buildTripExport(src)));
+  assert.equal(preview.expenseCount, 0);
+  assert.equal(preview.total, 0);
+  const copy = ok(await c.rpc("import_trip", { p_data: data }));
+  const kinds = ok(await c.from("expenses").select("kind").eq("trip_id", copy)).map((r) => r.kind);
+  assert.deepEqual(kinds, Array(5).fill("transfer"));
+  const sum = (bals) => Object.values(bals).sort((p, q) => p - q);
+  const copyBal = Object.values(Object.fromEntries(ok(await c.rpc("trip_balances", { p_trip: copy })).map((r) => [r.person_id, Number(r.bal)])));
+  assert.deepEqual(copyBal.sort((p, q) => p - q), sum(await bal()));
+});
