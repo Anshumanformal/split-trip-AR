@@ -9,6 +9,7 @@ import Icon from "./ui/Icon";
 import { Avatar, EmptyState, Field } from "./ui/Primitives";
 import { familyIndex } from "./families";
 import { allocate, equalParts, splitModeOf } from "@/lib/split";
+import DateInput from "./ui/DateInput";
 
 const MODES = [
   { key: "equal", label: "Equally", hint: "Everyone selected pays the same share." },
@@ -181,7 +182,7 @@ export default function ExpenseForm({ people, onSubmit, initial = null, onCancel
     else if (!(typedCents > 0)) errs.amount = "Enter a valid amount.";
     if (!rateOk) errs.rate = "Enter the exchange rate (a number above 0).";
     else if (foreign && typedCents > 0 && !(totalCents > 0)) errs.rate = `This is less than ${money(0.01)}; check the rate.`;
-    if (!/^\d{4}-\d{2}-\d{2}$/.test(date || "") || Number.isNaN(Date.parse(date))) errs.date = "Enter a valid date.";
+    if (!/^\d{4}-\d{2}-\d{2}$/.test(date || "") || Number.isNaN(Date.parse(date))) errs.date = "Enter a valid date (dd/mm/yyyy).";
     const badShare = mode === "exact" && people.find((p) => selected.includes(p.id) && !hasAtMost2Decimals(shares[p.id]));
     const badWeight = weighted && people.find((p) => {
       if (!selected.includes(p.id)) return false;
@@ -278,9 +279,9 @@ export default function ExpenseForm({ people, onSubmit, initial = null, onCancel
             </div>
           </Field>
           <Field label="Date" error={errors.date}>
-            <input type="date" required value={date} aria-invalid={Boolean(errors.date)} onChange={(e) => {
-              setDate(e.target.value); clear("date");
-              if (foreign && /^\d{4}-\d{2}-\d{2}$/.test(e.target.value)) lookupRate(cur, e.target.value);
+            <DateInput required value={date} invalid={Boolean(errors.date)} onChange={(v) => {
+              setDate(v); clear("date");
+              if (foreign && /^\d{4}-\d{2}-\d{2}$/.test(v)) lookupRate(cur, v);
             }} />
           </Field>
           {foreign && (

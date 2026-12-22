@@ -10,6 +10,7 @@ import { Avatar } from "@/components/ui/Primitives";
 import { useTheme } from "@/components/ui/Theme";
 import { useToast } from "@/components/ui/Toast";
 import { USERNAME_MAX, displayName, validateProfile } from "@/lib/profile";
+import { dateOf } from "@/lib/format";
 
 function ProfileForm({ user }) {
   const toast = useToast();
@@ -83,7 +84,7 @@ export default function Settings() {
     router.replace("/");
   }
 
-  const created = user?.created_at ? new Date(user.created_at).toLocaleDateString("en-IN", { day: "numeric", month: "long", year: "numeric" }) : null;
+  const created = user?.created_at ? dateOf(user.created_at) : null;
 
   return (
     <div className="page-narrow" style={{ margin: "0 auto" }}>

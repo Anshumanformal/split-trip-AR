@@ -1,7 +1,7 @@
 "use client";
 
 import { useMoney } from "@/lib/useMoney";
-import { money as formatMoney } from "@/lib/format";
+import { money as formatMoney, prettyDate } from "@/lib/format";
 import { weightLabel } from "@/lib/split";
 import { CATEGORIES, NO_CATEGORY, categoryColor, categoryLabel, isCategory } from "@/lib/categories";
 import Icon from "./ui/Icon";
@@ -9,12 +9,12 @@ import { useConfirm } from "./ui/Confirm";
 import { familyIndex } from "./families";
 import { isPayment } from "@/lib/calc";
 
+// Day on top, mm/yyyy below: the same dd/mm/yyyy date, stacked.
 function DateTile({ iso }) {
-  const d = new Date(iso + "T00:00:00");
   return (
-    <div className="expense-date" aria-hidden="true">
-      <div className="m">{d.toLocaleDateString("en-IN", { month: "short" })}</div>
-      <div className="d">{d.getDate()}</div>
+    <div className="expense-date" aria-hidden="true" title={prettyDate(iso)}>
+      <div className="d">{iso.slice(8, 10)}</div>
+      <div className="m">{iso.slice(5, 7)}/{iso.slice(0, 4)}</div>
     </div>
   );
 }

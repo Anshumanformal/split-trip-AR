@@ -115,14 +115,14 @@ test("spending series keeps every expense by widening the bucket size", () => {
   assert.equal(sum(s), 900);
   assert.deepEqual(s.map((b) => b.key), ["2026-02-23", "2026-03-02", "2026-03-09", "2026-03-16"]);
   assert.deepEqual(s.map((b) => b.value), [500, 300, 0, 100]);
-  assert.equal(s[1].label, "2 Mar");
-  assert.equal(s[1].title, "Week of 2 Mar 2026");
+  assert.equal(s[1].label, "02/03");
+  assert.equal(s[1].title, "Week of 02/03/2026");
 });
 
 test("spending series picks day, month or year granularity as needed", () => {
   const days = spendingSeries([spend("2026-03-01", 1.1), spend("2026-03-01", 2.2), spend("2026-03-03", 4)], 10);
   assert.equal(days[0].unit, "day");
-  assert.deepEqual(days.map((b) => [b.label, b.value]), [["1 Mar", 3.3], ["2 Mar", 0], ["3 Mar", 4]]);
+  assert.deepEqual(days.map((b) => [b.label, b.value]), [["01/03", 3.3], ["02/03", 0], ["03/03", 4]]);
 
   const months = spendingSeries([spend("2025-11-15", 10), spend("2026-06-02", 20)], 10);
   assert.equal(months[0].unit, "month");

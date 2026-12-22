@@ -287,6 +287,15 @@ input:disabled, select:disabled { background: var(--surface-3); color: var(--tex
 input[aria-invalid="true"], select[aria-invalid="true"] { border-color: var(--danger); }
 input[type="checkbox"] { width: 18px; height: 18px; min-height: 0; padding: 0; box-shadow: none; accent-color: var(--primary); cursor: pointer; }
 input[type="date"] { min-width: 0; }
+.date-input { position: relative; display: flex; align-items: center; min-width: 0; }
+.date-input > input { padding-right: 2.5rem; font-variant-numeric: tabular-nums; }
+.date-input-cal { position: absolute; right: 4px; top: 50%; transform: translateY(-50%); width: 32px; height: 32px; display: grid; place-items: center; color: var(--text-3); border-radius: var(--radius-sm); }
+.date-input-cal:hover { color: var(--primary); background: var(--surface-2); }
+.date-input-cal > input { position: absolute; inset: 0; width: 100%; height: 100%; min-height: 0; padding: 0; opacity: 0; cursor: pointer; border: 0; box-shadow: none; }
+.date-input-cal > input::-webkit-calendar-picker-indicator { position: absolute; inset: 0; width: 100%; height: 100%; cursor: pointer; }
+.date-input.small > input { padding-right: 2rem; }
+.date-input.small .date-input-cal { width: 26px; height: 26px; right: 2px; }
+.date-filter > input { width: calc(10ch + 2.75rem); padding-left: var(--space-2); min-height: 28px; border: none; box-shadow: none; background: transparent; }
 select { appearance: none; padding-right: 2.25rem; cursor: pointer;
   background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='16' height='16' fill='none' stroke='%23667085' stroke-width='2' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='m4 6 4 4 4-4'/%3E%3C/svg%3E");
   background-repeat: no-repeat; background-position: right 0.7rem center; }
@@ -565,7 +574,7 @@ select { appearance: none; padding-right: 2.25rem; cursor: pointer;
 .expense:hover { background: var(--surface-2); }
 .expense-date { width: 48px; text-align: center; border: 1px solid var(--border); border-radius: var(--radius-md); padding: 4px 0; background: var(--surface); flex: none; }
 .expense-date .d { font-weight: 700; font-size: var(--text-md); line-height: 1.1; color: var(--text); }
-.expense-date .m { font-size: 10px; text-transform: uppercase; letter-spacing: 0.05em; color: var(--text-3); font-weight: 600; }
+.expense-date .m { font-size: 10px; letter-spacing: 0; color: var(--text-3); font-weight: 600; font-variant-numeric: tabular-nums; }
 .expense-main { min-width: 0; }
 .expense-title { font-weight: 600; color: var(--text); display: flex; align-items: center; gap: var(--space-2); flex-wrap: wrap; }
 .expense-sub { color: var(--text-3); font-size: var(--text-sm); margin-top: 2px; }

@@ -20,7 +20,7 @@ import Modal from "./ui/Modal";
 import { useConfirm } from "./ui/Confirm";
 import { useToast } from "./ui/Toast";
 import { Alert, EmptyState, Skeleton, StatCard, TripStatus, PermissionBadge } from "./ui/Primitives";
-import { money as formatMoney, todayISO, prettyDate } from "@/lib/format";
+import { money as formatMoney, todayISO, prettyDate, dateTimeOf } from "@/lib/format";
 import { CurrencyProvider } from "@/lib/useMoney";
 import CurrencySelect from "./CurrencySelect";
 import { buildTripExport, tripFileName } from "@/lib/tripFile";
@@ -29,6 +29,7 @@ import { restoreTrip, trashTrip } from "@/lib/trashApi";
 import { matchesCategory } from "@/lib/categories";
 import { computeFamilyTotals, computeTotals, isPayment, normFamily, settleUp, spendingOnly } from "@/lib/calc";
 import { familyIndex, familyLabel, headcount } from "./families";
+import DateInput from "./ui/DateInput";
 
 // Settle-up is per family: suggested payments between family keys (see lib/calc).
 
@@ -49,9 +50,8 @@ function DateFilter({ value, onChange }) {
     <div className="segmented small" role="group" aria-label="Filter by date">
       <button type="button" aria-pressed={value === null} className={value === null ? "active" : ""} onClick={() => onChange(null)}>All time</button>
       <button type="button" aria-pressed={value === today} className={value === today ? "active" : ""} onClick={() => onChange(today)}>Today</button>
-      <input
-        type="date" className="input-sm" aria-label="Pick a date" value={value || ""} onChange={(e) => onChange(e.target.value || null)}
-        style={{ width: "auto", minHeight: 28, border: "none", boxShadow: "none", background: "transparent", fontSize: "var(--text-sm)" }}
+      <DateInput
+        small className="date-filter" aria-label="Pick a date" value={value || ""} onChange={(v) => { if (v || value) onChange(v || null); }}
       />
     </div>
   );
@@ -889,7 +889,7 @@ export default function TripView({ api, onDeleted, initialNotice = null, onLoade
                   <div className="settings-text">
                     <strong>Trip status</strong>
                     <p>{locked
-                      ? `Locked${trip.locked_at ? ` on ${new Date(trip.locked_at).toLocaleString("en-IN", { dateStyle: "medium", timeStyle: "short" })}` : ""}. Everyone has view-only access.`
+                      ? `Locked${trip.locked_at ? ` on ${dateTimeOf(trip.locked_at)}` : ""}. Everyone has view-only access.`
                       : "Open. People with Editable links can add and edit expenses."}</p>
                   </div>
                   <button className="btn btn-secondary" onClick={toggleLock}>

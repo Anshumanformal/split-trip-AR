@@ -7,6 +7,7 @@ import { currencySymbol } from "@/lib/currency";
 import Icon from "./ui/Icon";
 import { Field } from "./ui/Primitives";
 import { familyIndex } from "./families";
+import DateInput from "./ui/DateInput";
 
 // Money one person gave another: a loan, an advance, cash handed over or paying someone back.
 // It moves the balance between the two people and isn't counted as spending.
@@ -56,7 +57,7 @@ export default function TransferForm({ people, onSubmit, initial = null, onCance
     else if (toId === fromId) errs.to = "Choose someone other than the giver.";
     if (!hasAtMost2Decimals(amount)) errs.amount = "Use at most 2 decimals.";
     else if (!(toCents(amount) > 0)) errs.amount = "Enter a valid amount.";
-    if (!/^\d{4}-\d{2}-\d{2}$/.test(date || "") || Number.isNaN(Date.parse(date))) errs.date = "Enter a valid date.";
+    if (!/^\d{4}-\d{2}-\d{2}$/.test(date || "") || Number.isNaN(Date.parse(date))) errs.date = "Enter a valid date (dd/mm/yyyy).";
     setErrors(errs);
     if (Object.keys(errs).length || submitting.current) return;
     submitting.current = true;
@@ -102,7 +103,7 @@ export default function TransferForm({ people, onSubmit, initial = null, onCance
             </div>
           </Field>
           <Field label="Date" error={errors.date}>
-            <input type="date" required value={date} aria-invalid={Boolean(errors.date)} onChange={(e) => { setDate(e.target.value); clear("date"); }} />
+            <DateInput required value={date} invalid={Boolean(errors.date)} onChange={(v) => { setDate(v); clear("date"); }} />
           </Field>
           <Field label="What for" hint="Optional" className="span-2">
             <input placeholder="e.g. Cash for fuel, loan" maxLength={80} value={description} onChange={(e) => setDescription(e.target.value)} />

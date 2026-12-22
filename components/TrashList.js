@@ -7,6 +7,7 @@ import { useConfirm } from "./ui/Confirm";
 import { useToast } from "./ui/Toast";
 import { Alert } from "./ui/Primitives";
 import { listTrashed, purgeTrip, restoreTrip } from "@/lib/trashApi";
+import { dateOf } from "@/lib/format";
 
 const DAY = 24 * 60 * 60 * 1000;
 
@@ -15,7 +16,7 @@ function timeLeft(purgeAt) {
   if (days <= 0) return "Deleted permanently today";
   return `${days} day${days === 1 ? "" : "s"} left`;
 }
-const deletedOn = (iso) => new Date(iso).toLocaleDateString("en-IN", { day: "numeric", month: "short", year: "numeric" });
+const deletedOn = (iso) => dateOf(iso);
 
 // "Recently deleted" on My Trips: trips in the trash can be restored for 30 days.
 // Renders nothing when the trash is empty. refreshKey: change it to re-fetch (e.g. after the trips list reloads).

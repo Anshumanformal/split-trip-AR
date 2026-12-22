@@ -8,6 +8,7 @@ import QrCode, { downloadQrPng } from "./QrCode";
 import { useConfirm } from "./ui/Confirm";
 import { useToast } from "./ui/Toast";
 import { Alert, EmptyState, PermissionBadge } from "./ui/Primitives";
+import { dateOf } from "@/lib/format";
 
 const LABEL = { editable: "Editable", readonly: "Readonly" };
 
@@ -61,7 +62,7 @@ function LinkRow({ trip, link, busy, onPermission, onRevoke }) {
         <div className="row wrap">
           <PermissionBadge permission={link.permission} />
           {trip.is_locked && link.permission === "editable" && <span className="badge"><Icon name="lock" size={11} /> view-only while locked</span>}
-          <span className="xs muted">Created {new Date(link.created_at).toLocaleDateString("en-IN", { day: "numeric", month: "short", year: "numeric" })}</span>
+          <span className="xs muted">Created {dateOf(link.created_at)}</span>
         </div>
         <div className="row">
           <select

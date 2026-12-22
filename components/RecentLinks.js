@@ -5,11 +5,9 @@ import Link from "next/link";
 import Icon from "./ui/Icon";
 import { useToast } from "./ui/Toast";
 import { forgetLink, recentLinks, rememberLink } from "@/lib/recent";
+import { dateOf } from "@/lib/format";
 
-const openedOn = (iso) => {
-  const d = new Date(iso);
-  return Number.isNaN(d.getTime()) ? "" : d.toLocaleDateString("en-IN", { day: "numeric", month: "short", year: "numeric" });
-};
+const openedOn = (iso) => dateOf(iso);
 
 // Share links opened on this device, so friends can get back to a trip without the original message.
 // hideTripIds: trips the signed-in user owns (their own links needn't be listed). Renders nothing when empty.

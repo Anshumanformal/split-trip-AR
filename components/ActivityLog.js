@@ -5,7 +5,7 @@ import Icon from "./ui/Icon";
 import { Alert, EmptyState, Skeleton } from "./ui/Primitives";
 import { familyLabel } from "./families";
 import { loadActivity } from "@/lib/activityApi";
-import { prettyDate } from "@/lib/format";
+import { dateTimeOf, prettyDate, timeOf } from "@/lib/format";
 import { useMoney } from "@/lib/useMoney";
 
 // Local copy of the category labels, so this view doesn't depend on lib/categories.
@@ -162,9 +162,8 @@ function dayTitle(key) {
   const yest = new Date(now.getFullYear(), now.getMonth(), now.getDate() - 1);
   if (key === dayKey(now.toISOString())) return "Today";
   if (key === dayKey(yest.toISOString())) return "Yesterday";
-  return new Date(key + "T00:00:00").toLocaleDateString("en-IN", { weekday: "long", day: "numeric", month: "short", year: "numeric" });
+  return `${new Date(key + "T00:00:00").toLocaleDateString("en-IN", { weekday: "long" })}, ${prettyDate(key)}`;
 }
-const timeOf = (iso) => new Date(iso).toLocaleTimeString("en-IN", { hour: "numeric", minute: "2-digit" });
 
 function groupByDay(rows) {
   const days = [];
@@ -266,7 +265,7 @@ export default function ActivityLog({ tripId, refreshKey }) {
                         <div>{text}</div>
                         {r.action === "expense.edited" && <Changes changes={r.details?.changes} />}
                         <div className="activity-meta">
-                          <time dateTime={r.created_at} title={new Date(r.created_at).toLocaleString("en-IN")}>{timeOf(r.created_at)}</time>
+                          <time dateTime={r.created_at} title={dateTimeOf(r.created_at)}>{timeOf(r.created_at)}</time>
                           {r.actor === "link" && <span className="badge badge-warning"><Icon name="link" size={11} /> Via {r.link_permission === "editable" ? "editable" : "share"} link</span>}
                         </div>
                       </div>
