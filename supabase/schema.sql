@@ -1227,7 +1227,7 @@ begin
   values (v_trip, coalesce(nullif(btrim(p_description), ''), 'Money given'), p_amount, p_from, p_date, array[p_to], 'transfer', v_via, p_notes)
   returning * into r;
 
-  if not exists (select 1 from trip_family_balances(v_trip) where bal <> 0) then
+  if trip_is_settled(v_trip) then
     perform set_config('app.lock_auto', 'on', true); -- logged as an automatic lock
     update trips set is_locked = true where id = v_trip;
     perform set_config('app.lock_auto', '', true);
@@ -1275,10 +1275,33 @@ returns table (family_key text, bal bigint) language sql stable security invoker
   group by 1;
 $$;
 
+-- Families that settle inside too: two of their members have a payment (paid back or money
+-- given) between them. Like trackedFamilies in lib/calc.js.
+create or replace function public.trip_tracked_families(p_trip uuid)
+returns table (family_key text) language sql stable security invoker set search_path = public as $$
+  select distinct family_key(a.id, a.family)
+  from expenses e
+  join people a on a.id = e.paid_by
+  join people b on b.id = e.split_among[1]
+  where e.trip_id = p_trip and e.kind in ('settlement', 'transfer') and a.id <> b.id
+    and a.family is not null and family_key(a.id, a.family) = family_key(b.id, b.family);
+$$;
+
+-- Everyone is settled: no family owes another, and in families that settle inside, no member
+-- owes another (with the family square, a member's own net is what they owe or get inside it).
+create or replace function public.trip_is_settled(p_trip uuid)
+returns boolean language sql stable security invoker set search_path = public as $$
+  select not exists (select 1 from trip_family_balances(p_trip) where bal <> 0)
+     and not exists (
+       select 1 from trip_balances(p_trip) b join people p on p.id = b.person_id
+       where b.bal <> 0 and family_key(p.id, p.family) in (select family_key from trip_tracked_families(p_trip)));
+$$;
+
 -- Records that p_from paid p_to back, dated p_date (the caller's local date; the server's
 -- UTC date if omitted). Payments settle family balances: p_from's family must owe and p_to's
--- family must be owed at least p_amount (people without a family are a family of 1).
--- Locks the trip automatically once no family owes anything.
+-- family must be owed at least p_amount (people without a family are a family of 1). Between
+-- members of the same family, p_from must owe and p_to be owed at least p_amount themselves.
+-- Locks the trip automatically once everyone is settled (trip_is_settled).
 -- Runs as the caller, so RLS limits it to the trip's owner.
 drop function if exists public.trip_mark_paid(uuid, uuid, uuid, numeric);
 create or replace function public.trip_mark_paid(p_trip uuid, p_from uuid, p_to uuid, p_amount numeric, p_date date default null)
@@ -1314,10 +1337,12 @@ begin
     raise exception 'Both people must be part of this trip';
   end if;
   if v_from_fam = v_to_fam then
-    raise exception 'Both people are in the same family. Payments are settled between families.';
+    select bal into v_from from trip_balances(p_trip) where person_id = p_from;
+    select bal into v_to from trip_balances(p_trip) where person_id = p_to;
+  else
+    select bal into v_from from trip_family_balances(p_trip) where family_key = v_from_fam;
+    select bal into v_to from trip_family_balances(p_trip) where family_key = v_to_fam;
   end if;
-  select bal into v_from from trip_family_balances(p_trip) where family_key = v_from_fam;
-  select bal into v_to from trip_family_balances(p_trip) where family_key = v_to_fam;
   if round(p_amount * 100) > least(-v_from, v_to) then
     raise exception 'Balances have changed. Refresh and try again.';
   end if;
@@ -1326,7 +1351,7 @@ begin
   values (p_trip, 'Settlement payment', p_amount, p_from, v_date, array[p_to], 'settlement')
   returning * into r;
 
-  if not exists (select 1 from trip_family_balances(p_trip) where bal <> 0) then
+  if trip_is_settled(p_trip) then
     perform set_config('app.lock_auto', 'on', true); -- logged as an automatic lock
     update trips set is_locked = true where id = p_trip;
     perform set_config('app.lock_auto', '', true);
@@ -1370,6 +1395,8 @@ begin
 end;
 $$;
 
+revoke all on function public.trip_tracked_families(uuid), public.trip_is_settled(uuid) from public, anon;
+grant execute on function public.trip_tracked_families(uuid), public.trip_is_settled(uuid) to authenticated;
 revoke all on function public.trip_balances(uuid), public.trip_family_balances(uuid), public.trip_mark_paid(uuid, uuid, uuid, numeric, date),
   public.trip_unmark_paid(uuid) from public, anon;
 grant execute on function public.trip_balances(uuid), public.trip_family_balances(uuid), public.trip_mark_paid(uuid, uuid, uuid, numeric, date),

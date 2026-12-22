@@ -27,11 +27,10 @@ import { buildTripExport, tripFileName } from "@/lib/tripFile";
 import { buildTripCsv, csvFileName } from "@/lib/csv";
 import { restoreTrip, trashTrip } from "@/lib/trashApi";
 import { matchesCategory } from "@/lib/categories";
-import { computeFamilyTotals, computeTotals, computeSettlements, isPayment, normFamily, spendingOnly } from "@/lib/calc";
+import { computeFamilyTotals, computeTotals, isPayment, normFamily, settleUp, spendingOnly } from "@/lib/calc";
 import { familyIndex, familyLabel, headcount } from "./families";
 
 // Settle-up is per family: suggested payments between family keys (see lib/calc).
-const familySettlements = (people, expenses) => computeSettlements(computeFamilyTotals(people, computeTotals(people, expenses)));
 
 // Load errors meaning this page can no longer be used to make changes (share link revoked, trip deleted).
 const ACCESS_LOST = /invalid or has been revoked|has been revoked|link is invalid|trip not found/i;
@@ -252,10 +251,11 @@ export default function TripView({ api, onDeleted, initialNotice = null, onLoade
   const allTotal = spend.reduce((s, e) => s + e.amount, 0);
   const total = spendFiltered.reduce((s, e) => s + e.amount, 0);
   const fam = familyIndex(people);
-  const settlements = familySettlements(people, expenses);
+  const su = settleUp(people, expenses);
+  const settlements = [...su.families, ...su.within];
   const outstanding = settlements.reduce((s, x) => s + x.amt, 0) / 100;
   const range = dateRange(spend);
-  const autoLocked = locked && !settlements.length && expenses.some(isPayment);
+  const autoLocked = locked && su.settled && expenses.some(isPayment);
 
   // A rejected write usually means the page is stale (e.g. the trip was just locked): reload it.
   // Any load that started before a write finished is dropped (see fetchLatest).
@@ -278,7 +278,15 @@ export default function TripView({ api, onDeleted, initialNotice = null, onLoade
   const setPeople = (fn) => setData((d) => ({ ...d, people: fn(d.people) }));
   // Payments are between families; a recorded payment's people stand for their families.
   const personName = (id) => latest.current?.people.find((p) => p.id === id)?.name || "someone";
-  const partyName = (id) => (latest.current?.people.some((p) => p.id === id) ? familyIndex(latest.current.people).labelOf(id) : "someone");
+  // Payments between families name the families; between members of one family, the people.
+  const partyNames = (from, to) => {
+    const ppl = latest.current?.people ?? [];
+    const fi = familyIndex(ppl);
+    const known = (id) => ppl.some((p) => p.id === id);
+    const same = known(from) && fi.groupOf(from) === fi.groupOf(to);
+    const n = (id) => (!known(id) ? "someone" : same ? personName(id) : fi.labelOf(id));
+    return [n(from), n(to)];
+  };
 
   const closeForms = () => { setAdding(false); setAddKind("expense"); setEditing(null); formDirty.current = false; };
   // Switching between Expense and Money given clears the form: ask first if it has unsaved changes.
@@ -301,7 +309,7 @@ export default function TripView({ api, onDeleted, initialNotice = null, onLoade
   const wouldSettle = (from, to, amt) => {
     const d = latest.current;
     const pay = { paidBy: from, splitAmong: [to], amount: amt / 100, shares: null, kind: "settlement" };
-    return !familySettlements(d.people, [...d.expenses, pay]).length;
+    return settleUp(d.people, [...d.expenses, pay]).settled;
   };
 
   // Admin only. The server records the payment and, once everyone is settled, locks the trip (one transaction).
@@ -319,15 +327,16 @@ export default function TripView({ api, onDeleted, initialNotice = null, onLoade
     const text = res.trip.is_locked
       ? "All balances are settled. The trip is now locked."
       : relock
-        ? `Marked ${partyName(s.from)} → ${partyName(s.to)} (${money(s.amt / 100)}) as paid. The trip is locked again.`
-        : `Marked ${partyName(s.from)} → ${partyName(s.to)} (${money(s.amt / 100)}) as paid.`;
+        ? `Marked ${partyNames(s.from, s.to).join(" → ")} (${money(s.amt / 100)}) as paid. The trip is locked again.`
+        : `Marked ${partyNames(s.from, s.to).join(" → ")} (${money(s.amt / 100)}) as paid.`;
     undoable(text, () => unmarkPaid(res.expense));
   }
   // Admin only. Removes a recorded payment; a locked trip is reopened since it's no longer settled.
   async function unmarkPaid(e) {
     const res = await api.unmarkPaid(e.id);
     setData((d) => ({ ...d, trip: { ...d.trip, ...res.trip }, expenses: d.expenses.filter((x) => x.id !== e.id) }));
-    const text = `Payment from ${partyName(e.paidBy)} to ${partyName(e.splitAmong[0])} unmarked${res.reopened ? ". The trip is open again." : "."}`;
+    const [pf, pt] = partyNames(e.paidBy, e.splitAmong[0]);
+    const text = `Payment from ${pf} to ${pt} unmarked${res.reopened ? ". The trip is open again." : "."}`;
     const s = { from: e.paidBy, to: e.splitAmong[0], amt: Math.round(e.amount * 100) };
     undoable(text, async () => {
       if ((res.reopened || wouldSettle(s.from, s.to, s.amt)) && !(await okToCloseForm())) return toast("Undo cancelled.");

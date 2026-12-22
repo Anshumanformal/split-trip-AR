@@ -661,8 +661,9 @@ test("families: settling between families locks the trip even though individuals
   }));
   const fams = Object.fromEntries(ok(await alice.rpc("trip_family_balances", { p_trip: f.tripId })).map((r) => [r.family_key, Number(r.bal)]));
   assert.deepEqual(fams, { "f:sharma": 60000, "f:iyer": -60000 });
-  // Same family: rejected. Overpaying a family's debt: rejected.
-  assert.match(await errOf(alice.rpc("trip_mark_paid", { p_trip: f.tripId, p_from: f.b, p_to: f.a, p_amount: 200 })), /same family/);
+  // Same family: no more than B owes A personally. Overpaying a family's debt: rejected.
+  assert.match(await errOf(alice.rpc("trip_mark_paid", { p_trip: f.tripId, p_from: f.b, p_to: f.a, p_amount: 200.01 })), /Balances have changed/);
+  assert.match(await errOf(alice.rpc("trip_mark_paid", { p_trip: f.tripId, p_from: f.a, p_to: f.b, p_amount: 1 })), /Balances have changed/);
   assert.match(await errOf(alice.rpc("trip_mark_paid", { p_trip: f.tripId, p_from: f.c, p_to: f.a, p_amount: 600.01 })), /Balances have changed/);
   assert.match(await errOf(alice.rpc("trip_mark_paid", { p_trip: f.tripId, p_from: f.a, p_to: f.c, p_amount: 1 })), /Balances have changed/);
   // C alone owes only 200, but pays the whole Iyer family's 600 to A (who is owed 800 personally).
@@ -670,6 +671,32 @@ test("families: settling between families locks the trip even though individuals
   assert.equal(res.trip.is_locked, true);
   const bal = Object.fromEntries(ok(await alice.rpc("trip_balances", { p_trip: f.tripId })).map((r) => [r.person_id, Number(r.bal)]));
   assert.deepEqual([f.a, f.b, f.c, f.d, f.e].map((id) => bal[id]), [20000, -20000, 40000, -20000, -20000]);
+});
+
+test("families: members who give each other money must also be square before the trip locks", { skip }, async () => {
+  const f = await familyFixture();
+  ok(await alice.from("expenses").insert({
+    trip_id: f.tripId, description: "Resort", amount: 1000, paid_by: f.a, expense_date: "2026-12-12", split_among: [f.a, f.b, f.c, f.d, f.e],
+  }));
+  // A gives B 100 inside the Sharma family: from now on the Sharmas settle inside too.
+  const tr = ok(await alice.rpc("trip_add_transfer", { p_trip: f.tripId, p_token: null, p_from: f.a, p_to: f.b, p_amount: 100, p_date: "2026-12-13" }));
+  assert.equal(tr.trip.is_locked, false);
+  assert.deepEqual(ok(await alice.rpc("trip_tracked_families", { p_trip: f.tripId })).map((r) => r.family_key), ["f:sharma"]);
+  // The families are square after this, but B still owes A 300, so the trip stays open.
+  let res = ok(await alice.rpc("trip_mark_paid", { p_trip: f.tripId, p_from: f.c, p_to: f.a, p_amount: 600 }));
+  assert.equal(res.trip.is_locked, false);
+  assert.equal(ok(await alice.rpc("trip_is_settled", { p_trip: f.tripId })), false);
+  assert.match(await errOf(alice.rpc("trip_mark_paid", { p_trip: f.tripId, p_from: f.b, p_to: f.a, p_amount: 300.01 })), /Balances have changed/);
+  res = ok(await alice.rpc("trip_mark_paid", { p_trip: f.tripId, p_from: f.b, p_to: f.a, p_amount: 300 }));
+  assert.equal(res.trip.is_locked, true);
+  // Unmark reopens; settling it with money given instead locks again.
+  const un = ok(await alice.rpc("trip_unmark_paid", { p_expense: res.expense.id }));
+  assert.equal(un.reopened, true);
+  const again = ok(await alice.rpc("trip_add_transfer", { p_trip: f.tripId, p_token: null, p_from: f.b, p_to: f.a, p_amount: 300, p_date: "2026-12-14" }));
+  assert.equal(again.trip.is_locked, true);
+  // Iyer members are uneven (C paid for D and E) but never settled inside, so that doesn't matter.
+  const bal = Object.fromEntries(ok(await alice.rpc("trip_balances", { p_trip: f.tripId })).map((r) => [r.person_id, Number(r.bal)]));
+  assert.deepEqual([f.a, f.b, f.c, f.d, f.e].map((id) => bal[id]), [0, 0, 40000, -20000, -20000]);
 });
 
 test("families: a partial family payment doesn't lock; people without a family settle as before", { skip }, async () => {
