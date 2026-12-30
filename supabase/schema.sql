@@ -398,7 +398,13 @@ begin
   if tg_op = 'UPDATE' and new.trip_id <> old.trip_id then
     raise exception 'Entries can''t be moved to another trip';
   end if;
-  select is_locked into v_locked from trips where id = v_trip for share;
+  if tg_table_name = 'people' and tg_op = 'DELETE' then
+    -- people_used_guard needs FOR UPDATE next; taking it now avoids two deletes deadlocking
+    -- while both hold FOR SHARE and wait to upgrade.
+    select is_locked into v_locked from trips where id = v_trip for update;
+  else
+    select is_locked into v_locked from trips where id = v_trip for share;
+  end if;
   if v_locked then
     raise exception 'This trip is locked by the admin. No changes can be made.';
   end if;
@@ -1799,7 +1805,8 @@ begin
     return file_meta(v_row); -- already done
   end if;
   if not p_remove then
-    if v_row.deleted_with_expense then
+    if v_row.deleted_with_expense
+       or not exists (select 1 from expenses where id = v_row.expense_id and trip_id = v_row.trip_id) then
       raise exception 'This file can no longer be restored';
     end if;
     if (select count(*) from expense_files where expense_id = v_row.expense_id and deleted_at is null) >= 5 then

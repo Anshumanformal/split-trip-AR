@@ -84,3 +84,14 @@ test("splitwise: helpers", () => {
   assert.equal(tripNameFromFile("my_group_export.csv"), "My group");
   assert.equal(tripNameFromFile(".csv"), "Splitwise import");
 });
+
+test("a refund row imports and keeps Splitwise balances", () => {
+  const t = splitwiseToTrip("Date,Description,Category,Cost,Currency,A,B\n2024-01-02,Refund,General,-100,INR,-50,50\n").data;
+  parseTripFile(JSON.stringify(t));
+  assert.equal(t.expenses.length, 1);
+  const [e] = t.expenses;
+  assert.equal(e.amount, 50);
+  assert.equal(e.paidBy, t.people.find((p) => p.name === "B").key);
+  assert.deepEqual(e.split, { type: "equal", among: [t.people.find((p) => p.name === "A").key] });
+  assert.match(e.notes, /refund/);
+});

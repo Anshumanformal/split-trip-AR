@@ -1362,15 +1362,21 @@ test("attachments: owner and Editable links add, any viewer reads, owner removes
   assert.equal(ok(await c.rpc("trip_files", { p_trip: tripId })).length, 2);
 
   // At most 5 per expense.
-  for (let i = 0; i < 3; i++) ok(await add(c));
+  const extra = [];
+  for (let i = 0; i < 3; i++) extra.push(ok(await add(c)));
   assert.match(await errOf(add(c)), /at most 5/);
 
   // Deleting the expense hides its files; putting it back (Undo) restores them.
+  // A file removed earlier can't come back while its expense is gone.
+  ok(await c.rpc("expense_file_set_removed", { p_file: extra[0].id, p_remove: true }));
   const row = ok(await c.from("expenses").select("*").eq("id", exp.id).single());
   ok(await c.from("expenses").delete().eq("id", exp.id).select("id"));
   assert.equal(ok(await c.rpc("trip_files", { p_trip: tripId })).length, 0);
   assert.match(await errOf(c.rpc("expense_file_set_removed", { p_file: f1.id, p_remove: false })), /no longer be restored/);
+  assert.match(await errOf(c.rpc("expense_file_set_removed", { p_file: extra[0].id, p_remove: false })), /no longer be restored/);
   ok(await c.from("expenses").insert(row).select("id"));
+  assert.equal(ok(await c.rpc("trip_files", { p_trip: tripId })).length, 4);
+  ok(await c.rpc("expense_file_set_removed", { p_file: extra[0].id, p_remove: false }));
   assert.equal(ok(await c.rpc("trip_files", { p_trip: tripId })).length, 5);
 
   // Locked trips can't change files but can still show them.
@@ -1493,4 +1499,14 @@ test("money given: admin and editable links record transfers; balances move, spe
   const sum = (bals) => Object.values(bals).sort((p, q) => p - q);
   const copyBal = Object.values(Object.fromEntries(ok(await c.rpc("trip_balances", { p_trip: copy })).map((r) => [r.person_id, Number(r.bal)])));
   assert.deepEqual(copyBal.sort((p, q) => p - q), sum(await bal()));
+});
+
+test("two people deleted from one trip at the same time both go through", { skip }, async () => {
+  const c = await signUp();
+  const id = ok(await c.from("trips").insert({ name: "Race" }).select("id").single()).id;
+  for (let round = 0; round < 5; round++) {
+    const ids = ok(await c.from("people").insert([{ trip_id: id, name: `X${round}` }, { trip_id: id, name: `Y${round}` }]).select("id")).map((p) => p.id);
+    const res = await Promise.all(ids.map((pid) => c.from("people").delete().eq("id", pid).select("id")));
+    for (const r of res) assert.equal(r.error, null, r.error?.message);
+  }
 });
