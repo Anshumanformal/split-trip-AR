@@ -727,6 +727,8 @@ select { appearance: none; padding-right: 2.25rem; cursor: pointer;
   .modal-body { padding: var(--space-4) var(--space-4) var(--space-6); }
   .modal-foot > .btn { flex: 1; }
   .toasts { left: var(--space-4); right: var(--space-4); bottom: var(--space-4); }
+  /* Bottom-sheet modals sit at the bottom, so keep toasts (e.g. after Save & add another) off their buttons. */
+  body:has(.modal-backdrop) .toasts { top: var(--space-4); bottom: auto; }
   .toast { min-width: 0; max-width: none; }
   .trip-hero .page-actions > .btn { flex: 1; }
   .share-link-url { flex-wrap: wrap; }
@@ -895,3 +897,6 @@ select { appearance: none; padding-right: 2.25rem; cursor: pointer;
 .att-empty { padding: var(--space-4) 0; text-align: center; }
 .att-hint { margin-top: var(--space-3); text-align: right; }
 .att-full { display: block; max-width: 100%; max-height: 70vh; margin: 0 auto; border-radius: var(--radius-md); }
+
+/* Visible explanation of the active split mode (with the "each" preview for Equally). */
+.split-hint { margin-top: 2px; color: var(--text-2); max-width: 42ch; }

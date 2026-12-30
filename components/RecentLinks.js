@@ -6,6 +6,7 @@ import Icon from "./ui/Icon";
 import { useToast } from "./ui/Toast";
 import { forgetLink, recentLinks, rememberLink } from "@/lib/recent";
 import { dateOf } from "@/lib/format";
+import { shareLinkPath } from "@/lib/share";
 
 const openedOn = (iso) => dateOf(iso);
 
@@ -48,7 +49,7 @@ export default function RecentLinks({ hideTripIds = [], className = "" }) {
         {shown.map((l) => (
           <li key={l.token} className="recent-link">
             <Icon name="link" size={16} className="muted" />
-            <Link href={`/t/?token=${encodeURIComponent(l.token)}`} className="truncate">{l.name}</Link>
+            <Link href={shareLinkPath(l.token)} className="truncate">{l.name}</Link>
             <span className={`badge ${l.permission === "editable" ? "badge-primary" : ""}`}>{l.permission === "editable" ? "Editable" : "Readonly"}</span>
             <span className="xs muted recent-when">{openedOn(l.openedAt)}</span>
             <button type="button" className="icon-btn danger" aria-label={`Remove ${l.name} from this list`} title="Remove from this list" onClick={() => remove(l)}>

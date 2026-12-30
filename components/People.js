@@ -38,7 +38,7 @@ function UpiEditor({ person, canClear, onSave, onClose }) {
     <form className="family-editor" onSubmit={submit} noValidate>
       <input
         autoFocus type="text" inputMode="email" autoCapitalize="none" autoCorrect="off" spellCheck={false} maxLength={100}
-        placeholder={canClear ? "UPI ID, e.g. name@okaxis (empty = none)" : "UPI ID, e.g. name@okaxis"}
+        placeholder={canClear ? "Optional UPI ID, e.g. name@okaxis" : "UPI ID, e.g. name@okaxis"}
         aria-label={`${person.name}'s UPI ID`} value={value} aria-invalid={Boolean(error)}
         onChange={(e) => { setValue(e.target.value); setError(""); }}
         onKeyDown={(e) => { if (e.key === "Escape") { e.stopPropagation(); onClose(); } }}
@@ -80,7 +80,7 @@ function FamilyEditor({ person, names, onSave, onClose }) {
   return (
     <form className="family-editor" onSubmit={submit} noValidate>
       <FamilyPicker
-        autoFocus className="grow" inputRef={inputRef} names={names} placeholder="Select or create a family (empty = none)"
+        autoFocus className="grow" inputRef={inputRef} names={names} placeholder="Optional: select or create a family"
         aria-label={`${person.name}'s family`} value={value}
         onChange={(v) => { setValue(v); setError(""); }} onEscape={onClose}
       />

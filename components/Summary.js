@@ -1,6 +1,8 @@
 import { useEffect, useState } from "react";
 import { computeFamilyTotals, computeTotals, familyMember, settleUp, spendingOnly } from "@/lib/calc";
-import { useMoney } from "@/lib/useMoney";
+import { useCurrency, useMoney } from "@/lib/useMoney";
+import { shareText, summaryText } from "@/lib/share";
+import { useToast } from "./ui/Toast";
 import Icon from "./ui/Icon";
 import { Avatar, EmptyState } from "./ui/Primitives";
 import { familyIndex, headcount } from "./families";
@@ -17,8 +19,11 @@ import PayModal from "./PayModal";
 // onUnmarkPaid (admin) removes a recorded payment, e.g. one marked by mistake.
 // pay (anyone, when balances aren't filtered): { tripName, canSaveUpi, canReplaceUpi, onSaveUpi } shows a
 // Pay button per suggested payment, which opens a UPI app with the receiver's UPI ID and the amount.
-export default function Summary({ people, expenses, header, onMarkPaid, onUnmarkPaid, pay }) {
+// tripName: shown in the shareable text summary (Share summary / Copy in Settle up, for every viewer).
+export default function Summary({ people, expenses, header, onMarkPaid, onUnmarkPaid, pay, tripName = "Trip" }) {
   const money = useMoney();
+  const currency = useCurrency();
+  const toast = useToast();
   const fam = familyIndex(people);
   const spentPerson = computeTotals(people, spendingOnly(expenses));
   const personTotals = computeTotals(people, expenses);
@@ -74,6 +79,29 @@ export default function Summary({ people, expenses, header, onMarkPaid, onUnmark
   useEffect(() => { if (paying && !payingNow) setPaying(null); }, [paying, payingNow]);
 
   const todo = settlements.length + su.within.length;
+  const summary = () => {
+    const spending = spendingOnly(expenses);
+    const dates = spending.map((e) => e.date).filter(Boolean).sort();
+    const line = (s) => {
+      const p = payeeFor(s);
+      return { from: partyOf(s)(s.from), to: partyOf(s)(s.to), amount: s.amt / 100, upi: p.upiId, payeeName: p.name };
+    };
+    return summaryText({
+      tripName, currency, totalSpent: spending.reduce((t, e) => t + e.amount, 0), firstDate: dates[0], lastDate: dates[dates.length - 1],
+      payments: settlements.map(line),
+      inside: withinGroups(su.within).map(([k, list]) => ({ family: name(k), payments: list.map(line) })),
+    });
+  };
+  const shareSummary = () => shareText(summary());
+  async function copySummary() {
+    const text = summary();
+    try {
+      await navigator.clipboard.writeText(text);
+      toast("Summary copied.", "ok");
+    } catch {
+      window.prompt("Copy this summary:", text);
+    }
+  }
   // In-family suggestions grouped by family, in family order: [[familyKey, items]].
   const withinGroups = (list) => fam.groups.map((g) => [g.key, list.filter((x) => x.family === g.key)]).filter(([, l]) => l.length);
   const item = (s) => {
@@ -183,6 +211,10 @@ export default function Summary({ people, expenses, header, onMarkPaid, onUnmark
             <p>{todo ? `${todo} payment${todo === 1 ? "" : "s"} clears every balance.` : "Suggested payments to clear balances."}</p>
           </div>
           {todo > 0 && <span className="badge badge-warning">{money(outstanding / 100)} outstanding</span>}
+        </div>
+        <div className="row wrap" style={{ marginBottom: "var(--space-4)" }}>
+          <button type="button" className="btn btn-secondary btn-sm" onClick={shareSummary}><Icon name="share" size={14} /> Share summary</button>
+          <button type="button" className="btn btn-ghost btn-sm" onClick={copySummary} aria-label="Copy summary"><Icon name="copy" size={14} /> Copy</button>
         </div>
         {settlements.length || su.within.length ? (
           <>

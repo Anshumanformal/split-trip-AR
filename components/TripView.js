@@ -432,10 +432,11 @@ export default function TripView({ api, onDeleted, initialNotice = null, onLoade
         toast(prev ? `${p.name}'s UPI ID is back to ${prev}.` : `${p.name}'s UPI ID removed.`);
       });
     }),
-    addExpense: (e) => write(async () => {
+    addExpense: (e, { keepOpen = false } = {}) => write(async () => {
       const created = await api.addExpense(e);
       setExpenses((xs) => [...xs, created]);
-      closeForms();
+      if (keepOpen) formDirty.current = false;
+      else closeForms();
       // Only the owner can delete, so link users fix a mistake by editing instead.
       if (!isOwner) return toast("Expense added. Made a mistake? You can edit it from the list.");
       undoable(`Added “${created.description}”.`, async () => {
@@ -626,9 +627,9 @@ export default function TripView({ api, onDeleted, initialNotice = null, onLoade
   }
 
   const tabs = [
-    { id: "overview", label: "Dashboard", icon: "pieChart" },
+    { id: "overview", label: "Overview", icon: "pieChart" },
     { id: "expenses", label: "Expenses", icon: "receipt", count: expenses.length },
-    { id: "people", label: "Participants", icon: "users", count: people.length },
+    { id: "people", label: "People", icon: "users", count: people.length },
     ...(isOwner ? [
       { id: "sharing", label: "Sharing", icon: "share", count: data.links.length },
       { id: "activity", label: "Activity", icon: "activity" },
@@ -781,6 +782,7 @@ export default function TripView({ api, onDeleted, initialNotice = null, onLoade
               </div>
 
               <Summary
+                tripName={trip.name}
                 people={people} expenses={filtered} header={<DateFilter value={filterDate} onChange={setFilterDate} />}
                 onMarkPaid={isOwner && !locked && !accessLost && !filterDate ? actions.markPaid : undefined}
                 onUnmarkPaid={isOwner && !accessLost ? actions.unmarkPaid : undefined}
@@ -934,7 +936,7 @@ export default function TripView({ api, onDeleted, initialNotice = null, onLoade
           </div>
           {addKind === "transfer"
             ? <TransferForm people={people} onSubmit={actions.addTransfer} onCancel={closeFormSafely} onDirtyChange={trackDirty} />
-            : <ExpenseForm people={people} defaultSplit={trip.default_split} onSubmit={actions.addExpense} onCancel={closeFormSafely} onDirtyChange={trackDirty} />}
+            : <ExpenseForm people={people} tripId={trip.id} defaultSplit={trip.default_split} onSubmit={actions.addExpense} onCancel={closeFormSafely} onDirtyChange={trackDirty} />}
         </Modal>
       )}
       {filesExpense && (

@@ -1,6 +1,6 @@
 "use client";
 
-import { useRef, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { shareUrl } from "@/lib/supabase";
 import Icon from "./ui/Icon";
 import Modal from "./ui/Modal";
@@ -41,6 +41,8 @@ function LinkQr({ trip, link, url, onClose }) {
 function LinkRow({ trip, link, busy, onPermission, onRevoke }) {
   const [copied, setCopied] = useState(false);
   const [showQr, setShowQr] = useState(false);
+  const [canShare, setCanShare] = useState(false); // device share sheet, checked after mount
+  useEffect(() => { setCanShare(typeof navigator !== "undefined" && typeof navigator.share === "function"); }, []);
   const url = shareUrl(link.token);
   const message = link.permission === "editable"
     ? `Add your expenses for "${trip.name}" here: ${url}`
@@ -54,6 +56,14 @@ function LinkRow({ trip, link, busy, onPermission, onRevoke }) {
     }
     setCopied(true);
     setTimeout(() => setCopied(false), 2000);
+  }
+
+  async function share() {
+    try {
+      await navigator.share({ title: trip.name, text: message });
+    } catch (e) {
+      if (e?.name !== "AbortError") window.open(`https://wa.me/?text=${encodeURIComponent(message)}`, "_blank", "noopener");
+    }
   }
 
   return (
@@ -80,8 +90,12 @@ function LinkRow({ trip, link, busy, onPermission, onRevoke }) {
         <button className="btn btn-primary" onClick={copy} aria-live="polite">
           <Icon name={copied ? "check" : "copy"} size={16} /> {copied ? "Copied!" : "Copy"}
         </button>
-        <a className="btn btn-secondary" target="_blank" rel="noreferrer" title="Share on WhatsApp"
-          href={`https://wa.me/?text=${encodeURIComponent(message)}`}><Icon name="message" size={16} /> WhatsApp</a>
+        {canShare ? (
+          <button className="btn btn-secondary" onClick={share} title="Share with an app"><Icon name="message" size={16} /> Share</button>
+        ) : (
+          <a className="btn btn-secondary" target="_blank" rel="noreferrer" title="Share on WhatsApp"
+            href={`https://wa.me/?text=${encodeURIComponent(message)}`}><Icon name="message" size={16} /> WhatsApp</a>
+        )}
         <button className="btn btn-secondary" onClick={() => setShowQr(true)} title="Show QR code"><Icon name="qr" size={16} /> QR</button>
       </div>
       {showQr && <LinkQr trip={trip} link={link} url={url} onClose={() => setShowQr(false)} />}

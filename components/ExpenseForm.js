@@ -26,7 +26,14 @@ const weightStrings = (e, mode) =>
 // saved too so the expense can be edited the same way.
 // onDirtyChange(bool) reports unsaved changes, so closing the form by mistake can ask first.
 // defaultSplit (the trip's default, { mode, weights }) pre-fills the split of a new expense.
-export default function ExpenseForm({ people, onSubmit, initial = null, onCancel, onDirtyChange, defaultSplit = null }) {
+// tripId (add mode) remembers the last payer per trip in localStorage.
+// onSubmit(expense, { keepOpen }) — keepOpen is true for "Save & add another".
+const lastPayerKey = (tripId) => `splittripar.lastPayer.${tripId}`;
+function readLastPayer(tripId) {
+  try { return tripId ? localStorage.getItem(lastPayerKey(tripId)) || "" : ""; } catch { return ""; }
+}
+
+export default function ExpenseForm({ people, onSubmit, initial = null, onCancel, onDirtyChange, defaultSplit = null, tripId = null }) {
   const money = useMoney();
   const tripCurrency = useCurrency();
   const editing = Boolean(initial);
@@ -38,7 +45,9 @@ export default function ExpenseForm({ people, onSubmit, initial = null, onCancel
   const [rate, setRate] = useState(initial?.conversionRate ? String(initial.conversionRate) : "");
   const [rateInfo, setRateInfo] = useState(null); // { state: "loading" | "ok" | "error" | "manual", date }
   const rateReq = useRef(null);
-  const [paidBy, setPaidBy] = useState(initial?.paidBy ?? "");
+  const [paidBy, setPaidBy] = useState(() => initial?.paidBy ?? readLastPayer(tripId));
+  const amountRef = useRef(null);
+  const repristine = useRef(false); // after "Save & add another", the kept values become the new baseline
   const [date, setDate] = useState(initial?.date ?? todayISO);
   const [category, setCategory] = useState(normCategory(initial?.category) ?? ""); // "" = no category
   const [notes, setNotes] = useState(initial?.notes ?? "");
@@ -66,6 +75,7 @@ export default function ExpenseForm({ people, onSubmit, initial = null, onCancel
 
   const snapshot = JSON.stringify([description, cur, amount, rate, paidBy, date, category, notes, mode, [...picked].sort(), shares, weights]);
   const pristine = useRef(snapshot);
+  if (repristine.current) { pristine.current = snapshot; repristine.current = false; }
   const dirty = snapshot !== pristine.current;
   useEffect(() => { onDirtyChange?.(dirty); }, [dirty, onDirtyChange]);
   useEffect(() => () => rateReq.current?.abort(), []);
@@ -173,7 +183,7 @@ export default function ExpenseForm({ people, onSubmit, initial = null, onCancel
     clear("split");
   }
 
-  async function submit(ev) {
+  async function submit(ev, another = false) {
     ev.preventDefault();
     const desc = description.trim();
     const errs = {};
@@ -232,16 +242,24 @@ export default function ExpenseForm({ people, onSubmit, initial = null, onCancel
     try {
       await onSubmit({ description: desc, amount: totalCents / 100, paidBy: payer, date, splitAmong, shares: shareMap, splitMode: mode, splitWeights, category: category || null, notes: notes.trim(),
         originalAmount: foreign ? typedCents / 100 : null, originalCurrency: foreign ? cur : null, conversionRate: foreign ? rateNum : null,
-      });
+      }, { keepOpen: another });
       if (!editing) {
+        try { if (tripId) localStorage.setItem(lastPayerKey(tripId), payer); } catch { /* storage unavailable */ }
         setDescription("");
         setAmount("");
         setCategory("");
         setNotes("");
         setShares({});
-        setCur(tripCurrency);
-        setRate("");
-        setRateInfo(null);
+        if (another) {
+          // Keep payer, date, split and currency (and its rate); only the per-expense details are cleared.
+          setPaidBy(payer);
+          repristine.current = true;
+          requestAnimationFrame(() => amountRef.current?.focus());
+        } else {
+          setCur(tripCurrency);
+          setRate("");
+          setRateInfo(null);
+        }
       }
     } catch (e) {
       setErrors({ form: e.message });
@@ -256,12 +274,6 @@ export default function ExpenseForm({ people, onSubmit, initial = null, onCancel
       <div className="form-section">
         <div className="eyebrow">Details</div>
         <div className="grid-2">
-          <Field label="Description" className="span-2" error={errors.description}>
-            <input
-              data-autofocus placeholder="e.g. Dinner at the beach" maxLength={80} value={description}
-              aria-invalid={Boolean(errors.description)} onChange={(e) => { setDescription(e.target.value); clear("description"); }}
-            />
-          </Field>
           <Field label="Amount" error={errors.amount}>
             <div className="amount-input">
               <select className="currency-pick" aria-label="Currency paid in" title={currencyName(cur)} value={cur} onChange={(e) => pickCurrency(e.target.value)}>
@@ -272,6 +284,7 @@ export default function ExpenseForm({ people, onSubmit, initial = null, onCancel
                 <span className="prefix" aria-hidden="true">{sym}</span>
                 <input
                   type="number" inputMode="decimal" min="0.01" step="0.01" placeholder="0.00" value={amount} aria-label="Amount"
+                  ref={amountRef} data-autofocus={editing ? undefined : true}
                   style={sym.length > 1 ? { paddingLeft: `calc(${sym.length}ch + 1.5rem)` } : undefined}
                   aria-invalid={Boolean(errors.amount)} onChange={(e) => { setAmount(e.target.value); clear("amount"); clear("split"); }}
                 />
@@ -283,6 +296,12 @@ export default function ExpenseForm({ people, onSubmit, initial = null, onCancel
               setDate(v); clear("date");
               if (foreign && /^\d{4}-\d{2}-\d{2}$/.test(v)) lookupRate(cur, v);
             }} />
+          </Field>
+          <Field label="Description" className="span-2" error={errors.description}>
+            <input
+              data-autofocus={editing ? true : undefined} placeholder="e.g. Dinner at the beach" maxLength={80} value={description}
+              aria-invalid={Boolean(errors.description)} onChange={(e) => { setDescription(e.target.value); clear("description"); }}
+            />
           </Field>
           {foreign && (
             <Field label="Exchange rate" className="span-2" error={errors.rate}>
@@ -336,7 +355,12 @@ export default function ExpenseForm({ people, onSubmit, initial = null, onCancel
         <div className="row between wrap">
           <div>
             <div className="eyebrow">Split between</div>
-            <div className="xs muted" style={{ marginTop: 2 }}>{MODES.find((m) => m.key === mode).hint}</div>
+            <div className="small split-hint" aria-live="polite">
+              {MODES.find((m) => m.key === mode).hint}
+              {mode === "equal" && selected.length > 0 && totalCents > 0 && (
+                <> <strong className="tabular">{totalCents % selected.length ? "about " : ""}{money(Math.floor(totalCents / selected.length) / 100)} each</strong></>
+              )}
+            </div>
             {preset && <div className="xs muted" style={{ marginTop: 2 }}><Icon name="info" size={11} /> Pre-filled with the trip&apos;s default split. Change it here for just this expense.</div>}
           </div>
           <div className="segmented small" role="group" aria-label="Split method">
@@ -425,6 +449,9 @@ export default function ExpenseForm({ people, onSubmit, initial = null, onCancel
       {errors.form && <div className="alert alert-error" role="alert" style={{ marginTop: "var(--space-4)" }}><Icon name="alert" /><div className="alert-body">{errors.form}</div></div>}
       <div className="modal-foot">
         {onCancel && <button type="button" className="btn btn-secondary" onClick={onCancel} disabled={busy}>Cancel</button>}
+        {!editing && (
+          <button type="button" className="btn btn-secondary" disabled={busy} onClick={(e) => submit(e, true)}>Save &amp; add another</button>
+        )}
         <button className="btn btn-primary" disabled={busy}>
           {busy && <span className="spinner" />}
           {editing ? (busy ? "Saving…" : "Save changes") : (busy ? "Adding…" : "Add expense")}
