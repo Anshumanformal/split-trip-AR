@@ -62,4 +62,5 @@ test("dates read dd/mm/yyyy and typed dates parse back", () => {
   assert.equal(typingDate("3/1", "3/12"), "3/12/");
   assert.equal(typingDate("", "03.12.2026"), "03/12/2026");
   assert.equal(typingDate("", "03122026"), "03/12/2026");
+  assert.equal(typingDate("", "2026-12-05"), "05/12/2026");
 });

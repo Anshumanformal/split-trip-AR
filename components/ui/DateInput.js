@@ -38,7 +38,7 @@ export default function DateInput({ value, onChange, invalid, required, small, c
         <Icon name="calendar" size={small ? 14 : 16} />
         <input
           ref={picker} type="date" tabIndex={-1} aria-label="Pick from calendar" value={value || ""}
-          onClick={openPicker} onChange={(e) => { if (e.target.value) { setText(prettyDate(e.target.value)); onChange(e.target.value); } }}
+          onClick={openPicker} onChange={(e) => { setText(prettyDate(e.target.value)); onChange(e.target.value); }}
         />
       </span>
     </div>

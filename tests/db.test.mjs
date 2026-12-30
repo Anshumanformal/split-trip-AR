@@ -1435,6 +1435,7 @@ test("money given: admin and editable links record transfers; balances move, spe
   assert.match(await errOf(give(a, a, 10)), /two different people/);
   assert.match(await errOf(give(a, b, 0)), /above 0/);
   assert.match(await errOf(give(a, b, 1.005)), /2 decimals/);
+  assert.match(await errOf(give(a, b, 5, { p_date: null })), /Choose a date/);
   assert.match(await errOf(give(a, crypto.randomUUID(), 5)), /not part of this trip/);
   // Transfers have no category, other currency or split.
   const t1 = r1.expense.id;

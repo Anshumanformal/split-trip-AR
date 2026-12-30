@@ -373,7 +373,8 @@ begin
     new.locked_by := auth.uid();
   else
     new.locked_at := old.locked_at;
-    new.locked_by := old.locked_by;
+    -- Kept as is, except it becomes null when that user's account is deleted.
+    new.locked_by := case when new.locked_by is null then null else old.locked_by end;
   end if;
   if new.deleted_at is null then
     new.deleted_by := null;
@@ -1222,6 +1223,9 @@ begin
   end if;
   if p_from is null or p_to is null or p_from = p_to then
     raise exception 'Choose two different people';
+  end if;
+  if p_date is null then
+    raise exception 'Choose a date';
   end if;
   insert into expenses (trip_id, description, amount, paid_by, expense_date, split_among, kind, added_via, notes)
   values (v_trip, coalesce(nullif(btrim(p_description), ''), 'Money given'), p_amount, p_from, p_date, array[p_to], 'transfer', v_via, p_notes)

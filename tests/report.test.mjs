@@ -34,7 +34,7 @@ test("combined totals, trip shares and settlements are exact", () => {
   assert.deepEqual(g.settlements, [{ from: "Ravi", to: "Asha", amt: 9975 }]);
   assert.equal(r.summary.outstandingC, 9975 + 40000);
   assert.equal(r.summary.settledTrips, 1); // the empty trip
-  assert.equal(r.trips[0].expenses[0].split, "Exact");
+  assert.equal(r.trips[0].expenses[0].split, "Amounts");
 });
 
 test("people are combined across trips by name, case and spaces ignored", () => {
